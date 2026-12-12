@@ -1,0 +1,863 @@
+import {
+  AlertCircle,
+  AlertTriangle,
+  Camera,
+  Download,
+  Package,
+  Plus,
+  PlusCircle,
+  RefreshCw,
+  Search,
+  ShoppingCart,
+  X,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AlertsPanel from './components/AlertsPanel';
+import OfflineIndicator from './components/OfflineIndicator';
+import ProductCard from './components/ProductCard';
+import ProductForm from './components/ProductForm';
+import PWAInstallButton from './components/PWAInstallButton';
+import ShoppingList from './components/ShoppingList';
+import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
+import {
+  NewProductInput,
+  PRODUCT_CATEGORIES,
+  Product,
+  ProductCategory,
+} from './types/product';
+import { CATEGORY_STYLES } from './utils/categoryStyles';
+import {
+  compressImageFile,
+  createLocalSeedProducts,
+  exportProductsCsv,
+  getExpiryState,
+} from './utils/productUtils';
+
+const LOCAL_STORAGE_KEY = 'despensa_productos_v1';
+const LOCAL_INIT_KEY = 'despensa_productos_init_v1';
+const LOCAL_PHOTO_MAP_KEY = 'despensa_productos_fotos_v1';
+const HERO_BANNER_SRC = '/src/assets/images/pantry_hero_banner_1797100402568.jpg';
+
+type ActiveTab = 'inventario' | 'alertas' | 'compras';
+
+function readLocalProducts(): Product[] {
+  try {
+    const initialized = window.localStorage.getItem(LOCAL_INIT_KEY);
+    if (!initialized) {
+      const seed = createLocalSeedProducts();
+      window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(seed));
+      window.localStorage.setItem(LOCAL_INIT_KEY, '1');
+      return seed;
+    }
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Product[]) : [];
+  } catch {
+    return createLocalSeedProducts();
+  }
+}
+
+function writeLocalProducts(list: Product[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readLocalPhotoMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PHOTO_MAP_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalPhotoForId(id: number, fotoUrl: string | null | undefined): void {
+  try {
+    const map = readLocalPhotoMap();
+    if (fotoUrl) {
+      map[String(id)] = fotoUrl;
+    } else {
+      delete map[String(id)];
+    }
+    window.localStorage.setItem(LOCAL_PHOTO_MAP_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export default function App() {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('inventario');
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'Todas' | ProductCategory>('Todas');
+  const [isAddSheetOpen, setIsAddSheetOpen] = useState(false);
+  const [scannedPhotoUrl, setScannedPhotoUrl] = useState<string | null>(null);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
+  const quickScanInputRef = useRef<HTMLInputElement>(null);
+
+  const handleQuickScanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, 720, 0.82);
+      setScannedPhotoUrl(compressed);
+      setIsAddSheetOpen(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo abrir la foto tomada.'
+      );
+    }
+  };
+
+  const fetchProducts = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg('');
+
+    if (!isSupabaseConfigured || !supabase) {
+      setProducts(readLocalProducts());
+      setLoading(false);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('productos')
+      .select('*')
+      .order('id', { ascending: false });
+
+    if (error) {
+      setErrorMsg('No se pudieron cargar los productos: ' + error.message);
+    } else {
+      const localPhotos = readLocalPhotoMap();
+      const merged = ((data as Product[]) || []).map((item) => ({
+        ...item,
+        foto_url: item.foto_url ?? localPhotos[String(item.id)] ?? null,
+      }));
+      setProducts(merged);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    fetchProducts();
+  }, [fetchProducts]);
+
+  useEffect(() => {
+    if (!previewProduct) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewProduct(null);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [previewProduct]);
+
+  const addProduct = async (newProduct: NewProductInput): Promise<boolean> => {
+    setErrorMsg('');
+
+    if (!isSupabaseConfigured || !supabase) {
+      const created: Product = {
+        id: Date.now(),
+        ...newProduct,
+        actualizado_en: new Date().toISOString(),
+      };
+      setProducts((prev) => {
+        const next = [created, ...prev];
+        writeLocalProducts(next);
+        return next;
+      });
+      return true;
+    }
+
+    let { data, error } = await supabase
+      .from('productos')
+      .insert([newProduct])
+      .select();
+
+    // If Supabase table doesn't have `foto_url` column yet, retry without it and store photo locally by ID
+    if (error && newProduct.foto_url !== undefined) {
+      const { foto_url: _omitted, ...withoutPhoto } = newProduct;
+      const retry = await supabase
+        .from('productos')
+        .insert([withoutPhoto])
+        .select();
+      data = retry.data;
+      error = retry.error;
+      if (!error && data && data.length > 0 && newProduct.foto_url) {
+        saveLocalPhotoForId((data[0] as Product).id, newProduct.foto_url);
+        data[0] = { ...(data[0] as Product), foto_url: newProduct.foto_url };
+      }
+    }
+
+    if (error) {
+      setErrorMsg('Error al guardar: ' + error.message);
+      return false;
+    }
+
+    if (data && data.length > 0) {
+      setProducts((prev) => [data[0] as Product, ...prev]);
+    }
+    return true;
+  };
+
+  const updateQuantity = async (id: number, delta: number) => {
+    const current = products.find((p) => p.id === id);
+    if (!current) return;
+
+    const newQty = Math.max(0, current.cantidad + delta);
+    const updatedAt = new Date().toISOString();
+
+    setProducts((prev) => {
+      const next = prev.map((p) =>
+        p.id === id ? { ...p, cantidad: newQty, actualizado_en: updatedAt } : p
+      );
+      if (!isSupabaseConfigured) writeLocalProducts(next);
+      return next;
+    });
+
+    if (!isSupabaseConfigured || !supabase) return;
+
+    const { error } = await supabase
+      .from('productos')
+      .update({ cantidad: newQty, actualizado_en: updatedAt })
+      .eq('id', id);
+
+    if (error) {
+      setErrorMsg('Error al actualizar cantidad: ' + error.message);
+      fetchProducts();
+    }
+  };
+
+  const updateProduct = async (
+    id: number,
+    updates: NewProductInput
+  ): Promise<boolean> => {
+    setErrorMsg('');
+    const updatedAt = new Date().toISOString();
+
+    if (!isSupabaseConfigured || !supabase) {
+      setProducts((prev) => {
+        const next = prev.map((p) =>
+          p.id === id ? { ...p, ...updates, actualizado_en: updatedAt } : p
+        );
+        writeLocalProducts(next);
+        return next;
+      });
+      return true;
+    }
+
+    let { error } = await supabase
+      .from('productos')
+      .update({ ...updates, actualizado_en: updatedAt })
+      .eq('id', id);
+
+    if (error && updates.foto_url !== undefined) {
+      const { foto_url: _omitted, ...withoutPhoto } = updates;
+      const retry = await supabase
+        .from('productos')
+        .update({ ...withoutPhoto, actualizado_en: updatedAt })
+        .eq('id', id);
+      error = retry.error;
+      if (!error) {
+        saveLocalPhotoForId(id, updates.foto_url);
+      }
+    }
+
+    if (error) {
+      setErrorMsg('Error al actualizar producto: ' + error.message);
+      return false;
+    }
+
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === id ? { ...p, ...updates, actualizado_en: updatedAt } : p
+      )
+    );
+    return true;
+  };
+
+  const deleteProduct = async (id: number) => {
+    setErrorMsg('');
+
+    if (!isSupabaseConfigured || !supabase) {
+      setProducts((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        writeLocalProducts(next);
+        return next;
+      });
+      return;
+    }
+
+    const { error } = await supabase.from('productos').delete().eq('id', id);
+
+    if (error) {
+      setErrorMsg('Error al eliminar: ' + error.message);
+      return;
+    }
+
+    saveLocalPhotoForId(id, null);
+    setProducts((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  const metrics = useMemo(() => {
+    const lowStock = products.filter((p) => p.cantidad <= p.minimo).length;
+    const expiring = products.filter((p) => {
+      if (p.cantidad <= 0) return false;
+      const state = getExpiryState(p.vencimiento);
+      return state === 'vencido' || state === 'por_vencer';
+    }).length;
+    const optimal = Math.max(0, products.length - lowStock);
+    const healthPct =
+      products.length > 0 ? Math.round((optimal / products.length) * 100) : 100;
+    const totalAlerts = new Set(
+      products
+        .filter((p) => {
+          const state = getExpiryState(p.vencimiento);
+          return (
+            p.cantidad <= p.minimo ||
+            (p.cantidad > 0 && (state === 'vencido' || state === 'por_vencer'))
+          );
+        })
+        .map((p) => p.id)
+    ).size;
+
+    return {
+      total: products.length,
+      optimal,
+      lowStock,
+      expiring,
+      healthPct,
+      totalAlerts,
+    };
+  }, [products]);
+
+  const filteredProducts = useMemo(() => {
+    return products.filter((p) => {
+      const matchesSearch = p.nombre
+        .toLowerCase()
+        .includes(search.trim().toLowerCase());
+      const matchesCategory =
+        categoryFilter === 'Todas' || p.categoria === categoryFilter;
+      return matchesSearch && matchesCategory;
+    });
+  }, [products, search, categoryFilter]);
+
+  const ringRadius = 22;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset =
+    ringCircumference - (metrics.healthPct / 100) * ringCircumference;
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 pb-24 lg:pb-12">
+      <header className="lg:sticky lg:top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-8">
+          <button
+            type="button"
+            onClick={() => setActiveTab('inventario')}
+            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 text-left"
+          >
+            Inventario de Casa
+          </button>
+
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => setActiveTab('inventario')}
+              className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'inventario'
+                  ? 'border-emerald-700 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              Despensa ({metrics.total})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('alertas')}
+              className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'alertas'
+                  ? 'border-emerald-700 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              Alertas ({metrics.totalAlerts})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('compras')}
+              className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'compras'
+                  ? 'border-emerald-700 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              Lista Súper ({metrics.lowStock})
+            </button>
+          </nav>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+
+            <button
+              type="button"
+              onClick={() => exportProductsCsv(filteredProducts)}
+              disabled={products.length === 0}
+              aria-label="Exportar inventario a CSV"
+              className="lg:hidden flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+            >
+              <Download className="h-5 w-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setScannedPhotoUrl(null);
+                setIsAddSheetOpen(true);
+              }}
+              className="hidden lg:inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-emerald-700 text-sm font-semibold text-white hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>Agregar producto</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 space-y-6">
+        {errorMsg && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchProducts}
+              className="inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 whitespace-nowrap"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reintentar</span>
+            </button>
+          </div>
+        )}
+
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          <div className="lg:col-span-7 relative rounded-3xl overflow-hidden bg-gradient-to-br from-emerald-900 via-emerald-800 to-slate-900 min-h-[190px] sm:min-h-[210px] flex items-end shadow-sm">
+            {!heroImgFailed && (
+              <img
+                src={HERO_BANNER_SRC}
+                alt="Despensa organizada con frascos de pasta, granos y hierbas frescas"
+                referrerPolicy="no-referrer"
+                onError={() => setHeroImgFailed(true)}
+                className="absolute inset-0 h-full w-full object-cover"
+              />
+            )}
+            <div
+              className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-slate-950/15"
+              aria-hidden="true"
+            />
+
+            <div className="relative z-10 w-full p-5 sm:p-6 flex items-end justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-emerald-200">
+                  {isSupabaseConfigured ? 'Sincronizado en la nube' : 'Guardado en este dispositivo'}
+                </p>
+                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white text-balance">
+                  Tu despensa al día
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-200 font-mono tabular-nums">
+                  {metrics.total} productos · {metrics.lowStock} por reponer
+                </p>
+              </div>
+
+              <div className="flex flex-col items-center shrink-0 bg-slate-950/55 backdrop-blur-sm rounded-2xl px-3.5 py-2.5 border border-white/15">
+                <div className="relative h-14 w-14 flex items-center justify-center">
+                  <svg className="h-14 w-14 -rotate-90" viewBox="0 0 56 56" aria-hidden="true">
+                    <circle
+                      cx="28"
+                      cy="28"
+                      r={ringRadius}
+                      fill="none"
+                      stroke="rgba(255,255,255,0.2)"
+                      strokeWidth="5"
+                    />
+                    <circle
+                      cx="28"
+                      cy="28"
+                      r={ringRadius}
+                      fill="none"
+                      stroke="#34d399"
+                      strokeWidth="5"
+                      strokeLinecap="round"
+                      strokeDasharray={ringCircumference}
+                      strokeDashoffset={ringOffset}
+                    />
+                  </svg>
+                  <span className="absolute font-mono text-xs font-bold tabular-nums text-white">
+                    {metrics.healthPct}%
+                  </span>
+                </div>
+                <span className="mt-0.5 text-[11px] font-medium text-slate-200">
+                  Óptimo
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('inventario')}
+              className="bg-white border border-slate-200/90 rounded-2xl p-4 text-left shadow-xs hover:border-emerald-300 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[92px]"
+            >
+              <span className="text-xs font-medium text-slate-500">En nivel óptimo</span>
+              <span className="font-mono text-2xl sm:text-3xl font-bold tabular-nums text-emerald-700">
+                {metrics.optimal}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('compras')}
+              className="bg-white border border-slate-200/90 rounded-2xl p-4 text-left shadow-xs hover:border-amber-300 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[92px]"
+            >
+              <span className="text-xs font-medium text-slate-500">Por comprar</span>
+              <span
+                className={`font-mono text-2xl sm:text-3xl font-bold tabular-nums ${
+                  metrics.lowStock > 0 ? 'text-amber-700' : 'text-slate-900'
+                }`}
+              >
+                {metrics.lowStock}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('alertas')}
+              className="bg-white border border-slate-200/90 rounded-2xl p-4 text-left shadow-xs hover:border-red-300 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[92px]"
+            >
+              <span className="text-xs font-medium text-slate-500">Por vencer</span>
+              <span
+                className={`font-mono text-2xl sm:text-3xl font-bold tabular-nums ${
+                  metrics.expiring > 0 ? 'text-red-700' : 'text-slate-900'
+                }`}
+              >
+                {metrics.expiring}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => exportProductsCsv(filteredProducts)}
+              disabled={products.length === 0}
+              className="bg-white border border-slate-200/90 rounded-2xl p-4 text-left shadow-xs hover:border-slate-300 active:scale-[0.98] disabled:opacity-50 transition-all flex flex-col justify-between min-h-[92px]"
+            >
+              <span className="text-xs font-medium text-slate-500">Respaldo</span>
+              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                <Download className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                <span>Exportar CSV</span>
+              </span>
+            </button>
+          </div>
+        </section>
+
+        {activeTab === 'inventario' && (
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-1 sm:max-w-md">
+                <div className="relative flex-1">
+                  <Search
+                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    placeholder="Buscar en tu despensa..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    aria-label="Buscar producto"
+                    className="w-full h-11 rounded-2xl border border-slate-200 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 shadow-2xs focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => quickScanInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3.5 h-11 rounded-2xl bg-emerald-700 text-xs font-semibold text-white shadow-xs hover:bg-emerald-800 active:scale-95 transition-all whitespace-nowrap shrink-0"
+                >
+                  <Camera className="h-4 w-4" aria-hidden="true" />
+                  <span>Escanear</span>
+                </button>
+              </div>
+
+              <div
+                className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+                role="tablist"
+                aria-label="Filtrar por categoría"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={categoryFilter === 'Todas'}
+                  onClick={() => setCategoryFilter('Todas')}
+                  className={`px-3.5 min-h-[40px] rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                    categoryFilter === 'Todas'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Todas
+                </button>
+                {PRODUCT_CATEGORIES.map((cat) => {
+                  const style = CATEGORY_STYLES[cat];
+                  const Icon = style.icon;
+                  const active = categoryFilter === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setCategoryFilter(cat)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-emerald-700 text-white shadow-xs'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{cat}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {[1, 2, 3, 4].map((card) => (
+                  <div
+                    key={card}
+                    className="bg-white border border-slate-200 rounded-2xl p-4 h-32 animate-pulse flex flex-col justify-between"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="h-14 w-14 rounded-xl bg-slate-200" />
+                      <div className="space-y-2 flex-1">
+                        <div className="h-4 w-36 rounded bg-slate-200" />
+                        <div className="h-3 w-24 rounded bg-slate-100" />
+                      </div>
+                    </div>
+                    <div className="h-9 w-28 ml-auto rounded-xl bg-slate-100" />
+                  </div>
+                ))}
+              </div>
+            ) : filteredProducts.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {filteredProducts.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    onUpdateQty={updateQuantity}
+                    onUpdateProduct={updateProduct}
+                    onDelete={deleteProduct}
+                    onPreviewPhoto={setPreviewProduct}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="bg-white border border-slate-200 rounded-3xl p-10 text-center shadow-xs">
+                <p className="font-display text-base font-bold text-slate-900">
+                  {products.length === 0
+                    ? 'Aún no tienes productos en tu despensa'
+                    : 'No encontramos productos con ese filtro'}
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  {products.length === 0
+                    ? 'Toca "Agregar" para registrar tu primer artículo.'
+                    : 'Prueba borrando la búsqueda o eligiendo otra categoría.'}
+                </p>
+                {products.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setIsAddSheetOpen(true)}
+                    className="mt-5 inline-flex items-center gap-2 px-5 min-h-[44px] rounded-xl bg-emerald-700 text-sm font-semibold text-white hover:bg-emerald-800"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>Agregar producto</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setCategoryFilter('Todas');
+                    }}
+                    className="mt-5 px-5 min-h-[44px] rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Limpiar filtros
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {activeTab === 'alertas' && (
+          <AlertsPanel
+            products={products}
+            onUpdateQty={updateQuantity}
+            onPreviewPhoto={setPreviewProduct}
+          />
+        )}
+
+        {activeTab === 'compras' && (
+          <ShoppingList
+            products={products}
+            onRestock={updateQuantity}
+            onPreviewPhoto={setPreviewProduct}
+          />
+        )}
+      </main>
+
+      <nav
+        aria-label="Navegación inferior"
+        className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/92 backdrop-blur-md border-t border-slate-200 pb-safe"
+      >
+        <div className="grid grid-cols-4 items-center h-16 max-w-lg mx-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab('inventario')}
+            className={`flex flex-col items-center justify-center min-h-[44px] transition-colors ${
+              activeTab === 'inventario' ? 'text-emerald-700' : 'text-slate-500'
+            }`}
+          >
+            <Package className="h-[22px] w-[22px]" aria-hidden="true" />
+            <span className="text-[11px] font-semibold tracking-tight mt-1">
+              Despensa
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('alertas')}
+            className={`relative flex flex-col items-center justify-center min-h-[44px] transition-colors ${
+              activeTab === 'alertas' ? 'text-emerald-700' : 'text-slate-500'
+            }`}
+          >
+            <div className="relative">
+              <AlertTriangle className="h-[22px] w-[22px]" aria-hidden="true" />
+              {metrics.totalAlerts > 0 && (
+                <span className="absolute -top-1 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-600 text-white font-mono text-[10px] font-bold tabular-nums flex items-center justify-center">
+                  {metrics.totalAlerts}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-semibold tracking-tight mt-1">
+              Alertas
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('compras')}
+            className={`relative flex flex-col items-center justify-center min-h-[44px] transition-colors ${
+              activeTab === 'compras' ? 'text-emerald-700' : 'text-slate-500'
+            }`}
+          >
+            <div className="relative">
+              <ShoppingCart className="h-[22px] w-[22px]" aria-hidden="true" />
+              {metrics.lowStock > 0 && (
+                <span className="absolute -top-1 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-emerald-700 text-white font-mono text-[10px] font-bold tabular-nums flex items-center justify-center">
+                  {metrics.lowStock}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-semibold tracking-tight mt-1">
+              Súper
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsAddSheetOpen(true)}
+            className="flex flex-col items-center justify-center min-h-[44px] text-emerald-700 active:scale-95 transition-transform"
+          >
+            <PlusCircle className="h-[24px] w-[24px]" aria-hidden="true" />
+            <span className="text-[11px] font-semibold tracking-tight mt-1">
+              Agregar
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      <input
+        ref={quickScanInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleQuickScanFile}
+        className="hidden"
+      />
+
+      <ProductForm
+        isOpen={isAddSheetOpen}
+        onClose={() => {
+          setIsAddSheetOpen(false);
+          setScannedPhotoUrl(null);
+        }}
+        onAdd={addProduct}
+        initialPhotoUrl={scannedPhotoUrl}
+      />
+
+      {previewProduct && previewProduct.foto_url && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Foto de ${previewProduct.nombre}`}
+          onClick={() => setPreviewProduct(null)}
+        >
+          <div
+            className="relative w-full max-w-md bg-white rounded-3xl overflow-hidden shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100">
+              <div className="min-w-0">
+                <p className="font-display text-base font-bold text-slate-900 truncate">
+                  {previewProduct.nombre}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {previewProduct.categoria} · {previewProduct.cantidad} disponibles
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewProduct(null)}
+                aria-label="Cerrar vista previa"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="bg-slate-100">
+              <img
+                src={previewProduct.foto_url}
+                alt={previewProduct.nombre}
+                referrerPolicy="no-referrer"
+                className="w-full max-h-[65vh] object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+      <OfflineIndicator />
+    </div>
+  );
+}
