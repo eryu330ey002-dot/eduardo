@@ -41,7 +41,7 @@ export async function recognizeProductFromDataUrl(
   if (!apiKey) {
     throw new RecognitionError(
       500,
-      'No se encontró GEMINI_API_KEY en el servidor.'
+      'No se encontró GEMINI_API_KEY en el servidor. Agrégala en Settings > Secrets (AI Studio) o Settings > Environment Variables (Vercel) y haz Redeploy.'
     );
   }
 

@@ -1,7 +1,12 @@
-import {
-  RecognitionError,
-  recognizeProductFromDataUrl,
-} from '../server/recognizeProduct.js';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+
+const ALLOWED_CATEGORIES = [
+  'Despensa',
+  'Refrigerador',
+  'Congelador',
+  'Limpieza',
+  'Otros',
+] as const;
 
 interface VercelRequestLike {
   method?: string;
@@ -13,6 +18,15 @@ interface VercelResponseLike {
   json: (body: unknown) => void;
   setHeader: (name: string, value: string) => void;
   end: () => void;
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) return null;
+  return {
+    mimeType: match[1],
+    data: match[2],
+  };
 }
 
 export default async function handler(
@@ -31,24 +45,150 @@ export default async function handler(
     return;
   }
 
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  if (!apiKey) {
+    res.status(500).json({
+      error:
+        'No se encontró GEMINI_API_KEY en el servidor. Agrégala en Vercel (Settings > Environment Variables) y vuelve a desplegar (Redeploy).',
+    });
+    return;
+  }
+
   const body =
     typeof req.body === 'string'
       ? (JSON.parse(req.body) as { imageDataUrl?: string })
       : (req.body as { imageDataUrl?: string } | undefined);
 
+  const imageDataUrl = body?.imageDataUrl;
+  if (!imageDataUrl || typeof imageDataUrl !== 'string') {
+    res.status(400).json({ error: 'Se requiere una imagen válida.' });
+    return;
+  }
+
+  const parsed = parseDataUrl(imageDataUrl);
+  if (!parsed) {
+    res.status(400).json({ error: 'Formato de imagen no compatible.' });
+    return;
+  }
+
   try {
-    const result = await recognizeProductFromDataUrl(
-      body?.imageDataUrl ?? '',
-      process.env.GEMINI_API_KEY
-    );
-    res.status(200).json(result);
-  } catch (err) {
-    if (err instanceof RecognitionError) {
-      res.status(err.status).json({ error: err.message });
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: parsed.mimeType,
+              data: parsed.data,
+            },
+          },
+          {
+            text:
+              'Analiza esta foto de un producto de despensa, refrigerador, congelador o limpieza del hogar. ' +
+              'Identifica el nombre del producto en español (incluye marca o peso/contenido si es visible, de forma concisa y natural). ' +
+              'Clasifícalo exactamente en una de estas categorías: Despensa, Refrigerador, Congelador, Limpieza u Otros. ' +
+              'Cuenta cuántas unidades o paquetes del mismo producto se ven claramente en la imagen (mínimo 1). ' +
+              'Si la fecha de caducidad o vencimiento está impresa y es legible, devuélvela en formato YYYY-MM-DD; si no es legible, devuelve cadena vacía "".',
+          },
+        ],
+      },
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            nombre: {
+              type: Type.STRING,
+              description: 'Nombre del producto en español, claro y conciso.',
+            },
+            categoria: {
+              type: Type.STRING,
+              description:
+                'Una de: Despensa, Refrigerador, Congelador, Limpieza, Otros.',
+            },
+            cantidad: {
+              type: Type.INTEGER,
+              description: 'Cantidad de unidades visibles del producto (mínimo 1).',
+            },
+            minimo: {
+              type: Type.INTEGER,
+              description: 'Stock mínimo sugerido (1 o 2).',
+            },
+            vencimiento: {
+              type: Type.STRING,
+              description:
+                'Fecha de caducidad YYYY-MM-DD si es visible y legible, o "" si no.',
+            },
+            confianza: {
+              type: Type.STRING,
+              description: 'Nivel de confianza: alta, media o baja.',
+            },
+          },
+          required: ['nombre', 'categoria', 'cantidad', 'minimo', 'vencimiento'],
+        },
+      },
+    });
+
+    const rawText = (response.text ?? '{}').trim();
+    const result = JSON.parse(rawText) as {
+      nombre?: string;
+      categoria?: string;
+      cantidad?: number;
+      minimo?: number;
+      vencimiento?: string;
+      confianza?: string;
+    };
+
+    const validCategory = ALLOWED_CATEGORIES.includes(
+      result.categoria as (typeof ALLOWED_CATEGORIES)[number]
+    )
+      ? result.categoria
+      : 'Despensa';
+
+    const validDate =
+      typeof result.vencimiento === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(result.vencimiento)
+        ? result.vencimiento
+        : '';
+
+    res.status(200).json({
+      nombre: (result.nombre || 'Producto detectado').trim(),
+      categoria: validCategory,
+      cantidad: Math.max(1, Math.round(Number(result.cantidad) || 1)),
+      minimo: Math.max(1, Math.round(Number(result.minimo) || 1)),
+      vencimiento: validDate,
+      confianza: result.confianza || 'media',
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('Error en reconocimiento de producto:', message);
+
+    if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')) {
+      res.status(403).json({
+        error: 'Clave de Gemini inválida o sin permisos. Verifica GEMINI_API_KEY.',
+      });
+      return;
+    }
+    if (message.includes('RESOURCE_EXHAUSTED')) {
+      res.status(429).json({
+        error:
+          'Se alcanzó el límite temporal de solicitudes. Intenta de nuevo en unos momentos.',
+      });
       return;
     }
     res.status(500).json({
-      error: 'Error interno al analizar la imagen del producto.',
+      error:
+        'No se pudo identificar el producto en la imagen. Intenta con otra foto más clara.',
     });
   }
 }

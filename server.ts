@@ -18,9 +18,10 @@ async function startServer() {
   app.post('/api/recognize-product', async (req, res) => {
     const { imageDataUrl } = req.body as { imageDataUrl?: string };
     try {
+      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
       const result = await recognizeProductFromDataUrl(
         imageDataUrl ?? '',
-        process.env.GEMINI_API_KEY
+        apiKey
       );
       res.json(result);
     } catch (err) {
