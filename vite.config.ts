@@ -24,7 +24,7 @@ export default defineConfig(() => {
           name: 'Inventario de Casa',
           short_name: 'Despensa',
           description:
-            'Controla existencias, vencimientos y lista de compras de tu despensa.',
+            'Controla existencias, recetas con IA y lista de compras de tu despensa.',
           theme_color: '#047857',
           background_color: '#f8fafc',
           display: 'standalone',
@@ -54,6 +54,8 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**', '**/sw.js', '**/workbox-*.js'],
+          cleanupOutdatedCaches: true,
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {

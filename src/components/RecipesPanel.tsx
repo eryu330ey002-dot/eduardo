@@ -119,8 +119,19 @@ function readWeeklyPlan(): PlannedRecipeEntry[] {
   try {
     const raw = window.localStorage.getItem(WEEKLY_PLAN_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as PlannedRecipeEntry[];
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is PlannedRecipeEntry =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        typeof (entry as PlannedRecipeEntry).id === 'string' &&
+        Boolean((entry as PlannedRecipeEntry).recipe) &&
+        typeof (entry as PlannedRecipeEntry).recipe.titulo === 'string' &&
+        Array.isArray((entry as PlannedRecipeEntry).recipe.ingredientesInventario) &&
+        Array.isArray((entry as PlannedRecipeEntry).recipe.ingredientesAdicionales) &&
+        Array.isArray((entry as PlannedRecipeEntry).recipe.pasos)
+    );
   } catch {
     return [];
   }

@@ -15,8 +15,15 @@ export function readFrequentProducts(): FrequentProductItem[] {
   try {
     const raw = window.localStorage.getItem(FREQUENT_PRODUCTS_KEY);
     if (!raw) return [];
-    const list = JSON.parse(raw) as FrequentProductItem[];
-    return Array.isArray(list) ? list : [];
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (item): item is FrequentProductItem =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as FrequentProductItem).nombre === 'string' &&
+        (item as FrequentProductItem).nombre.trim().length > 0
+    );
   } catch {
     return [];
   }

@@ -46,6 +46,43 @@ const HERO_BANNER_SRC = '/src/assets/images/pantry_hero_banner_1797100402568.jpg
 
 type ActiveTab = 'inventario' | 'alertas' | 'compras' | 'recetas';
 
+function sanitizeProduct(raw: unknown): Product | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const id = Number(item.id);
+  if (!Number.isFinite(id)) return null;
+
+  const nombre =
+    typeof item.nombre === 'string' && item.nombre.trim().length > 0
+      ? item.nombre
+      : 'Producto';
+  const rawCat = item.categoria;
+  const categoria: ProductCategory =
+    typeof rawCat === 'string' &&
+    (PRODUCT_CATEGORIES as readonly string[]).includes(rawCat)
+      ? (rawCat as ProductCategory)
+      : 'Otros';
+  const rawQty = Number(item.cantidad);
+  const cantidad = Number.isFinite(rawQty) ? Math.max(0, rawQty) : 0;
+  const rawMin = Number(item.minimo);
+  const minimo = Number.isFinite(rawMin) ? Math.max(0, rawMin) : 1;
+
+  return {
+    id,
+    nombre,
+    categoria,
+    cantidad,
+    minimo,
+    vencimiento:
+      typeof item.vencimiento === 'string' ? item.vencimiento : null,
+    foto_url: typeof item.foto_url === 'string' ? item.foto_url : null,
+    codigo_barras:
+      typeof item.codigo_barras === 'string' ? item.codigo_barras : null,
+    actualizado_en:
+      typeof item.actualizado_en === 'string' ? item.actualizado_en : undefined,
+  };
+}
+
 function readLocalProducts(): Product[] {
   try {
     const cleanStarted = window.localStorage.getItem(LOCAL_CLEAN_RESET_KEY);
@@ -56,7 +93,12 @@ function readLocalProducts(): Product[] {
       return [];
     }
     const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as Product[]) : [];
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(sanitizeProduct)
+      .filter((item): item is Product => item !== null);
   } catch {
     return [];
   }
@@ -148,10 +190,13 @@ export default function App() {
       setErrorMsg('No se pudieron cargar los productos: ' + error.message);
     } else {
       const localPhotos = readLocalPhotoMap();
-      const merged = ((data as Product[]) || []).map((item) => ({
-        ...item,
-        foto_url: item.foto_url ?? localPhotos[String(item.id)] ?? null,
-      }));
+      const merged = (Array.isArray(data) ? data : [])
+        .map(sanitizeProduct)
+        .filter((item): item is Product => item !== null)
+        .map((item) => ({
+          ...item,
+          foto_url: item.foto_url ?? localPhotos[String(item.id)] ?? null,
+        }));
       setProducts(merged);
     }
     setLoading(false);
