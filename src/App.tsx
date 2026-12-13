@@ -2,6 +2,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Camera,
+  ChefHat,
   Download,
   Package,
   Plus,
@@ -9,6 +10,7 @@ import {
   RefreshCw,
   Search,
   ShoppingCart,
+  Trash2,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,6 +19,7 @@ import OfflineIndicator from './components/OfflineIndicator';
 import ProductCard from './components/ProductCard';
 import ProductForm from './components/ProductForm';
 import PWAInstallButton from './components/PWAInstallButton';
+import RecipesPanel from './components/RecipesPanel';
 import ShoppingList from './components/ShoppingList';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 import {
@@ -28,31 +31,30 @@ import {
 import { CATEGORY_STYLES } from './utils/categoryStyles';
 import {
   compressImageFile,
-  createLocalSeedProducts,
   exportProductsCsv,
   getExpiryState,
 } from './utils/productUtils';
 
 const LOCAL_STORAGE_KEY = 'despensa_productos_v1';
-const LOCAL_INIT_KEY = 'despensa_productos_init_v1';
+const LOCAL_CLEAN_RESET_KEY = 'despensa_clean_start_v2';
 const LOCAL_PHOTO_MAP_KEY = 'despensa_productos_fotos_v1';
 const HERO_BANNER_SRC = '/src/assets/images/pantry_hero_banner_1797100402568.jpg';
 
-type ActiveTab = 'inventario' | 'alertas' | 'compras';
+type ActiveTab = 'inventario' | 'alertas' | 'compras' | 'recetas';
 
 function readLocalProducts(): Product[] {
   try {
-    const initialized = window.localStorage.getItem(LOCAL_INIT_KEY);
-    if (!initialized) {
-      const seed = createLocalSeedProducts();
-      window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(seed));
-      window.localStorage.setItem(LOCAL_INIT_KEY, '1');
-      return seed;
+    const cleanStarted = window.localStorage.getItem(LOCAL_CLEAN_RESET_KEY);
+    if (!cleanStarted) {
+      window.localStorage.setItem(LOCAL_STORAGE_KEY, '[]');
+      window.localStorage.removeItem(LOCAL_PHOTO_MAP_KEY);
+      window.localStorage.setItem(LOCAL_CLEAN_RESET_KEY, '1');
+      return [];
     }
     const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
     return raw ? (JSON.parse(raw) as Product[]) : [];
   } catch {
-    return createLocalSeedProducts();
+    return [];
   }
 }
 
@@ -98,6 +100,8 @@ export default function App() {
   const [scannedPhotoUrl, setScannedPhotoUrl] = useState<string | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
   const quickScanInputRef = useRef<HTMLInputElement>(null);
 
   const handleQuickScanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -303,6 +307,43 @@ export default function App() {
     setProducts((prev) => prev.filter((p) => p.id !== id));
   };
 
+  const clearAllProducts = async () => {
+    setErrorMsg('');
+    setClearingAll(true);
+
+    if (!isSupabaseConfigured || !supabase) {
+      writeLocalProducts([]);
+      try {
+        window.localStorage.removeItem(LOCAL_PHOTO_MAP_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      setProducts([]);
+      setConfirmClearAll(false);
+      setClearingAll(false);
+      return;
+    }
+
+    const ids = products.map((p) => p.id);
+    if (ids.length > 0) {
+      const { error } = await supabase.from('productos').delete().in('id', ids);
+      if (error) {
+        setErrorMsg('Error al vaciar inventario: ' + error.message);
+        setClearingAll(false);
+        return;
+      }
+    }
+
+    try {
+      window.localStorage.removeItem(LOCAL_PHOTO_MAP_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setProducts([]);
+    setConfirmClearAll(false);
+    setClearingAll(false);
+  };
+
   const metrics = useMemo(() => {
     const lowStock = products.filter((p) => p.cantidad <= p.minimo).length;
     const expiring = products.filter((p) => {
@@ -396,6 +437,17 @@ export default function App() {
               }`}
             >
               Lista Súper ({metrics.lowStock})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('recetas')}
+              className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'recetas'
+                  ? 'border-emerald-700 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              Recetas IA
             </button>
           </nav>
 
@@ -640,6 +692,43 @@ export default function App() {
               </div>
             </div>
 
+            {products.length > 0 && (
+              <div className="flex items-center justify-end">
+                {confirmClearAll ? (
+                  <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-red-200 bg-red-50 px-3.5 py-2">
+                    <span className="text-xs font-medium text-red-800">
+                      ¿Eliminar todos los productos?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={clearingAll}
+                      onClick={() => void clearAllProducts()}
+                      className="px-3 min-h-[36px] rounded-xl bg-red-600 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {clearingAll ? 'Borrando...' : 'Sí, vaciar todo'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearingAll}
+                      onClick={() => setConfirmClearAll(false)}
+                      className="px-3 min-h-[36px] rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(true)}
+                    className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-xl text-xs font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 transition-colors"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Vaciar despensa</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {loading ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {[1, 2, 3, 4].map((card) => (
@@ -724,13 +813,24 @@ export default function App() {
             onPreviewPhoto={setPreviewProduct}
           />
         )}
+
+        {activeTab === 'recetas' && (
+          <RecipesPanel
+            products={products}
+            onOpenAdd={() => {
+              setScannedPhotoUrl(null);
+              setIsAddSheetOpen(true);
+            }}
+            onPreviewPhoto={setPreviewProduct}
+          />
+        )}
       </main>
 
       <nav
         aria-label="Navegación inferior"
         className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/92 backdrop-blur-md border-t border-slate-200 pb-safe"
       >
-        <div className="grid grid-cols-4 items-center h-16 max-w-lg mx-auto">
+        <div className="grid grid-cols-5 items-center h-16 max-w-lg mx-auto">
           <button
             type="button"
             onClick={() => setActiveTab('inventario')}
@@ -761,6 +861,19 @@ export default function App() {
             </div>
             <span className="text-[11px] font-semibold tracking-tight mt-1">
               Alertas
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('recetas')}
+            className={`flex flex-col items-center justify-center min-h-[44px] transition-colors ${
+              activeTab === 'recetas' ? 'text-emerald-700' : 'text-slate-500'
+            }`}
+          >
+            <ChefHat className="h-[22px] w-[22px]" aria-hidden="true" />
+            <span className="text-[11px] font-semibold tracking-tight mt-1">
+              Recetas
             </span>
           </button>
 

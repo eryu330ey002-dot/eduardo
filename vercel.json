@@ -5,6 +5,9 @@
   "functions": {
     "api/recognize-product.ts": {
       "maxDuration": 30
+    },
+    "api/generate-recipes.ts": {
+      "maxDuration": 30
     }
   },
   "headers": [
