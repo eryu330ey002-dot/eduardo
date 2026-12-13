@@ -21,7 +21,11 @@ import {
   Product,
   ProductCategory,
 } from '../types/product';
-import { lookupLocalBarcode, saveLocalBarcode } from '../utils/barcodeUtils';
+import {
+  createNativeBarcodeDetector,
+  lookupLocalBarcode,
+  saveLocalBarcode,
+} from '../utils/barcodeUtils';
 import { CATEGORY_STYLES } from '../utils/categoryStyles';
 import { FrequentProductItem } from '../utils/frequentProducts';
 import { compressImageFile } from '../utils/productUtils';
@@ -135,65 +139,195 @@ export default function ProductForm({
 
   const numericAddQty = Math.max(1, Math.round(Number(addExistingQty) || 0) || 1);
 
-  const runRecognition = useCallback(async (dataUrl: string) => {
-    setRecognizing(true);
-    setPhotoError('');
-    setScanNotice('');
+  const tryMatchBarcodeLocallyOrOnline = useCallback(
+    async (
+      clean: string
+    ): Promise<{
+      nombre: string;
+      categoria: ProductCategory;
+      minimo: number;
+      fotoUrl?: string | null;
+      source: 'inventory' | 'local' | 'openfoodfacts';
+    } | null> => {
+      const existingByCode = existingProducts.find(
+        (item) =>
+          typeof item.codigo_barras === 'string' &&
+          item.codigo_barras.replace(/\D/g, '').trim() === clean
+      );
+      if (existingByCode) {
+        return {
+          nombre: existingByCode.nombre,
+          categoria: existingByCode.categoria,
+          minimo: existingByCode.minimo,
+          fotoUrl: existingByCode.foto_url ?? null,
+          source: 'inventory',
+        };
+      }
 
-    try {
-      const res = await fetch('/api/recognize-product', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageDataUrl: dataUrl }),
-      });
+      const localMatch = lookupLocalBarcode(clean);
+      if (localMatch) {
+        const matchedProd = existingProducts.find(
+          (item) =>
+            normalizeProductName(item.nombre) ===
+            normalizeProductName(localMatch.nombre)
+        );
+        return {
+          nombre: matchedProd ? matchedProd.nombre : localMatch.nombre,
+          categoria: matchedProd ? matchedProd.categoria : localMatch.categoria,
+          minimo: matchedProd ? matchedProd.minimo : localMatch.minimo,
+          fotoUrl: matchedProd?.foto_url ?? null,
+          source: 'local',
+        };
+      }
 
-      const rawText = await res.text();
-      let data: RecognizedProductPayload = {};
       try {
-        data = rawText ? (JSON.parse(rawText) as RecognizedProductPayload) : {};
+        const res = await fetch('/api/lookup-barcode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ barcode: clean }),
+        });
+        const raw = await res.text();
+        if (res.ok && raw) {
+          const online = JSON.parse(raw) as {
+            found?: boolean;
+            nombre?: string;
+            categoria?: ProductCategory;
+          };
+          if (online.found && online.nombre) {
+            const matchedProd = existingProducts.find(
+              (item) =>
+                normalizeProductName(item.nombre) ===
+                normalizeProductName(online.nombre!)
+            );
+            const validCat =
+              online.categoria && PRODUCT_CATEGORIES.includes(online.categoria)
+                ? online.categoria
+                : 'Despensa';
+            return {
+              nombre: matchedProd ? matchedProd.nombre : online.nombre,
+              categoria: matchedProd ? matchedProd.categoria : validCat,
+              minimo: matchedProd ? matchedProd.minimo : 1,
+              fotoUrl: matchedProd?.foto_url ?? null,
+              source: 'openfoodfacts',
+            };
+          }
+        }
       } catch {
-        throw new Error(
-          'No se pudo analizar la foto en este momento. La imagen quedó guardada: puedes escribir o ajustar el nombre manualmente.'
+        // Ignore online barcode lookup failures
+      }
+
+      return null;
+    },
+    [existingProducts]
+  );
+
+  const detectBarcodeFromDataUrl = useCallback(
+    async (dataUrl: string): Promise<string | null> => {
+      const detector = createNativeBarcodeDetector();
+      if (!detector) return null;
+      try {
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+          img.src = dataUrl;
+        });
+        const detected = await detector.detect(img);
+        const raw = detected.find(
+          (b) => typeof b.rawValue === 'string' && b.rawValue.trim().length >= 6
+        )?.rawValue;
+        const clean = raw ? raw.replace(/\D/g, '').trim() : '';
+        return clean.length >= 6 ? clean : null;
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  const runRecognition = useCallback(
+    async (dataUrl: string, skipBarcodeShortcut = false) => {
+      setRecognizing(true);
+      setPhotoError('');
+      setScanNotice('');
+
+      try {
+        if (!skipBarcodeShortcut) {
+          const detectedCode = await detectBarcodeFromDataUrl(dataUrl);
+          if (detectedCode) {
+            if (!codigoBarras.trim()) {
+              setCodigoBarras(detectedCode);
+            }
+            const freeMatch = await tryMatchBarcodeLocallyOrOnline(detectedCode);
+            if (freeMatch) {
+              setForceCreateNew(false);
+              setNombre(freeMatch.nombre);
+              setCategoria(freeMatch.categoria);
+              setMinimo(String(Math.max(1, freeMatch.minimo)));
+              setAddExistingQty('1');
+              setScanNotice(
+                `Producto identificado por código (${detectedCode}): ${freeMatch.nombre}.`
+              );
+              return;
+            }
+          }
+        }
+
+        const res = await fetch('/api/recognize-product', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageDataUrl: dataUrl }),
+        });
+
+        const rawText = await res.text();
+        let data: RecognizedProductPayload = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as RecognizedProductPayload) : {};
+        } catch {
+          throw new Error(
+            'No se pudo analizar la foto en este momento. La imagen quedó guardada: puedes escribir o ajustar el nombre manualmente.'
+          );
+        }
+
+        if (!res.ok) {
+          throw new Error(
+            data.error || 'No se pudo identificar el producto en la foto.'
+          );
+        }
+
+        setForceCreateNew(false);
+        if (data.nombre) setNombre(data.nombre);
+        if (data.categoria && PRODUCT_CATEGORIES.includes(data.categoria)) {
+          setCategoria(data.categoria);
+        }
+        if (typeof data.cantidad === 'number' && data.cantidad >= 1) {
+          setCantidad(String(data.cantidad));
+          setAddExistingQty(String(data.cantidad));
+        } else {
+          setAddExistingQty('1');
+        }
+        if (typeof data.minimo === 'number' && data.minimo >= 1) {
+          setMinimo(String(data.minimo));
+        }
+        if (data.codigoBarras && !codigoBarras.trim()) {
+          setCodigoBarras(data.codigoBarras);
+        }
+
+        setScanNotice(
+          `Producto detectado: ${data.nombre || 'Listo'}. Verifica los datos antes de guardar.`
         );
-      }
-
-      if (!res.ok) {
-        throw new Error(
-          data.error || 'No se pudo identificar el producto en la foto.'
+      } catch (err) {
+        setPhotoError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudo reconocer el producto. Puedes escribirlo manualmente.'
         );
+      } finally {
+        setRecognizing(false);
       }
-
-      setForceCreateNew(false);
-      if (data.nombre) setNombre(data.nombre);
-      if (data.categoria && PRODUCT_CATEGORIES.includes(data.categoria)) {
-        setCategoria(data.categoria);
-      }
-      if (typeof data.cantidad === 'number' && data.cantidad >= 1) {
-        setCantidad(String(data.cantidad));
-        setAddExistingQty(String(data.cantidad));
-      } else {
-        setAddExistingQty('1');
-      }
-      if (typeof data.minimo === 'number' && data.minimo >= 1) {
-        setMinimo(String(data.minimo));
-      }
-      if (data.codigoBarras && !codigoBarras.trim()) {
-        setCodigoBarras(data.codigoBarras);
-      }
-
-      setScanNotice(
-        `Producto detectado: ${data.nombre || 'Listo'}. Verifica los datos antes de guardar.`
-      );
-    } catch (err) {
-      setPhotoError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo reconocer el producto. Puedes escribirlo manualmente.'
-      );
-    } finally {
-      setRecognizing(false);
-    }
-  }, [codigoBarras]);
+    },
+    [codigoBarras, detectBarcodeFromDataUrl, tryMatchBarcodeLocallyOrOnline]
+  );
 
   const runBarcodeLookup = useCallback(
     async (rawCode: string, fallbackImageDataUrl?: string) => {
@@ -204,7 +338,7 @@ export default function ProductForm({
 
       if (!clean && fallbackImageDataUrl && !fotoUrl && !nombre.trim()) {
         setFotoUrl(fallbackImageDataUrl);
-        await runRecognition(fallbackImageDataUrl);
+        await runRecognition(fallbackImageDataUrl, true);
         return;
       }
 
@@ -223,40 +357,23 @@ export default function ProductForm({
       }
 
       setAddExistingQty('1');
+      setRecognizing(true);
+      const match = await tryMatchBarcodeLocallyOrOnline(clean);
+      setRecognizing(false);
 
-      const existingByCode = existingProducts.find(
-        (item) =>
-          typeof item.codigo_barras === 'string' &&
-          item.codigo_barras.replace(/\D/g, '').trim() === clean
-      );
-      if (existingByCode) {
-        setNombre(existingByCode.nombre);
-        setCategoria(existingByCode.categoria);
-        setMinimo(String(existingByCode.minimo));
-        if (existingByCode.foto_url) {
-          setFotoUrl(existingByCode.foto_url);
+      if (match) {
+        setNombre(match.nombre);
+        setCategoria(match.categoria);
+        setMinimo(String(match.minimo));
+        if (match.fotoUrl) {
+          setFotoUrl(match.fotoUrl);
         }
         setScanNotice(
-          `Código ${clean} coincide con "${existingByCode.nombre}" de tu inventario.`
-        );
-        return;
-      }
-
-      const localMatch = lookupLocalBarcode(clean);
-      if (localMatch) {
-        const matchedProd = existingProducts.find(
-          (item) =>
-            normalizeProductName(item.nombre) ===
-            normalizeProductName(localMatch.nombre)
-        );
-        setNombre(matchedProd ? matchedProd.nombre : localMatch.nombre);
-        setCategoria(matchedProd ? matchedProd.categoria : localMatch.categoria);
-        setMinimo(String(matchedProd ? matchedProd.minimo : localMatch.minimo));
-        if (matchedProd?.foto_url) {
-          setFotoUrl(matchedProd.foto_url);
-        }
-        setScanNotice(
-          `Código ${clean} reconocido de tu historial: ${localMatch.nombre}.`
+          match.source === 'inventory'
+            ? `Código ${clean} coincide con "${match.nombre}" de tu inventario.`
+            : match.source === 'local'
+            ? `Código ${clean} reconocido de tu historial: ${match.nombre}.`
+            : `Código ${clean} encontrado: ${match.nombre}.`
         );
         return;
       }
@@ -265,7 +382,7 @@ export default function ProductForm({
         `Código ${clean} leído. Toma una foto del producto para completar su descripción e imagen, o escríbela abajo.`
       );
     },
-    [existingProducts, fotoUrl, nombre, runRecognition]
+    [fotoUrl, nombre, runRecognition, tryMatchBarcodeLocallyOrOnline]
   );
 
   useEffect(() => {
@@ -330,7 +447,7 @@ export default function ProductForm({
     setScanNotice('');
     setProcessingPhoto(true);
     try {
-      const compressed = await compressImageFile(file, 880, 0.82);
+      const compressed = await compressImageFile(file, 768, 0.8);
       setFotoUrl(compressed);
       setProcessingPhoto(false);
 
@@ -591,7 +708,7 @@ export default function ProductForm({
                     <>
                       <button
                         type="button"
-                        onClick={() => void runRecognition(fotoUrl)}
+                        onClick={() => void runRecognition(fotoUrl, true)}
                         disabled={recognizing || processingPhoto}
                         className="inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 active:scale-95 disabled:opacity-50 transition-all"
                       >

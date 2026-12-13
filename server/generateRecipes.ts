@@ -112,80 +112,124 @@ export async function generateRecipesFromInventory(
       },
     });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: promptParts.join('\n\n'),
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            recetas: {
-              type: Type.ARRAY,
-              description: 'Lista de 3 recetas prácticas adaptadas al inventario.',
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  titulo: {
-                    type: Type.STRING,
-                    description: 'Nombre apetitoso y claro de la receta.',
-                  },
-                  descripcion: {
-                    type: Type.STRING,
-                    description: 'Breve descripción de 1 o 2 frases del plato.',
-                  },
-                  tiempoMinutos: {
-                    type: Type.INTEGER,
-                    description: 'Tiempo total estimado en minutos.',
-                  },
-                  porciones: {
-                    type: Type.INTEGER,
-                    description: 'Número de porciones sugeridas.',
-                  },
-                  dificultad: {
-                    type: Type.STRING,
-                    description: 'Exactamente una de: Fácil, Media, Elaborada.',
-                  },
-                  ingredientesInventario: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description:
-                      'Ingredientes tomados del inventario del usuario con su medida.',
-                  },
-                  ingredientesAdicionales: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description:
-                      'Condimentos o básicos opcionales no listados en el inventario.',
-                  },
-                  pasos: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description: 'Pasos claros y ordenados para preparar la receta.',
-                  },
-                  consejo: {
-                    type: Type.STRING,
-                    description: 'Un consejo breve de aprovechamiento o variación opcional.',
-                  },
-                },
-                required: [
-                  'titulo',
-                  'descripcion',
-                  'tiempoMinutos',
-                  'porciones',
-                  'dificultad',
-                  'ingredientesInventario',
-                  'ingredientesAdicionales',
-                  'pasos',
-                ],
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        recetas: {
+          type: Type.ARRAY,
+          description: 'Lista de 3 recetas prácticas adaptadas al inventario.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              titulo: {
+                type: Type.STRING,
+                description: 'Nombre apetitoso y claro de la receta.',
+              },
+              descripcion: {
+                type: Type.STRING,
+                description: 'Breve descripción de 1 o 2 frases del plato.',
+              },
+              tiempoMinutos: {
+                type: Type.INTEGER,
+                description: 'Tiempo total estimado en minutos.',
+              },
+              porciones: {
+                type: Type.INTEGER,
+                description: 'Número de porciones sugeridas.',
+              },
+              dificultad: {
+                type: Type.STRING,
+                description: 'Exactamente una de: Fácil, Media, Elaborada.',
+              },
+              ingredientesInventario: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description:
+                  'Ingredientes tomados del inventario del usuario con su medida.',
+              },
+              ingredientesAdicionales: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description:
+                  'Condimentos o básicos opcionales no listados en el inventario.',
+              },
+              pasos: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Pasos claros y ordenados para preparar la receta.',
+              },
+              consejo: {
+                type: Type.STRING,
+                description: 'Un consejo breve de aprovechamiento o variación opcional.',
               },
             },
+            required: [
+              'titulo',
+              'descripcion',
+              'tiempoMinutos',
+              'porciones',
+              'dificultad',
+              'ingredientesInventario',
+              'ingredientesAdicionales',
+              'pasos',
+            ],
           },
-          required: ['recetas'],
         },
       },
-    });
+      required: ['recetas'],
+    };
+
+    const attempts: Array<{
+      model: string;
+      delayMs: number;
+      useThinkingLow: boolean;
+    }> = [
+      { model: 'gemini-4-hydrogen', delayMs: 0, useThinkingLow: true },
+      { model: 'gemini-3.5-flash-lite', delayMs: 0, useThinkingLow: false },
+      { model: 'gemini-4-hydrogen', delayMs: 2200, useThinkingLow: true },
+      { model: 'gemini-3.5-flash-lite', delayMs: 3800, useThinkingLow: false },
+    ];
+
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null =
+      null;
+    let lastError: unknown = null;
+
+    for (const attempt of attempts) {
+      if (attempt.delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+      }
+      try {
+        response = await ai.models.generateContent({
+          model: attempt.model,
+          contents: promptParts.join('\n\n'),
+          config: {
+            ...(attempt.useThinkingLow
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+        break;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('429') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.includes('503') ||
+          msg.includes('NOT_FOUND')
+        ) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!response) {
+      throw lastError ?? new Error('No se pudo obtener respuesta de Gemini.');
+    }
 
     const rawText = (response.text ?? '{}').trim();
     const cleanedJson = rawText
@@ -245,7 +289,7 @@ export async function generateRecipesFromInventory(
         'Clave de Gemini inválida o sin permisos. Verifica GEMINI_API_KEY.'
       );
     }
-    if (message.includes('RESOURCE_EXHAUSTED')) {
+    if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
       throw new RecipeGenerationError(
         429,
         'Se alcanzó el límite temporal de solicitudes. Intenta de nuevo en unos momentos.'

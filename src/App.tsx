@@ -228,7 +228,7 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 880, 0.82);
+      const compressed = await compressImageFile(file, 768, 0.8);
       setScannedBarcode(null);
       setScannedPhotoUrl(compressed);
       setIsAddSheetOpen(true);
