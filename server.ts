@@ -8,6 +8,7 @@ import {
   RecipeGenerationError,
   generateRecipesFromInventory,
 } from './server/generateRecipes';
+import { lookupBarcodeOnline } from './server/lookupBarcode';
 import {
   RecognitionError,
   recognizeProductFromDataUrl,
@@ -82,6 +83,16 @@ async function startServer() {
         error: 'No se pudieron generar recetas en este momento.',
       });
     }
+  });
+
+  app.post('/api/lookup-barcode', async (req, res) => {
+    const { barcode } = req.body as { barcode?: string };
+    if (!barcode || typeof barcode !== 'string') {
+      res.status(400).json({ error: 'Código de barras inválido.' });
+      return;
+    }
+    const result = await lookupBarcodeOnline(barcode);
+    res.json(result);
   });
 
   if (process.env.NODE_ENV !== 'production') {

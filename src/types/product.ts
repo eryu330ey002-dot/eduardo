@@ -19,8 +19,9 @@ export interface Product {
   categoria: ProductCategory;
   cantidad: number;
   minimo: number;
-  vencimiento: string | null;
+  vencimiento?: string | null;
   foto_url?: string | null;
+  codigo_barras?: string | null;
   actualizado_en?: string;
 }
 
@@ -29,6 +30,7 @@ export interface NewProductInput {
   categoria: ProductCategory;
   cantidad: number;
   minimo: number;
-  vencimiento: string | null;
+  vencimiento?: string | null;
   foto_url?: string | null;
+  codigo_barras?: string | null;
 }

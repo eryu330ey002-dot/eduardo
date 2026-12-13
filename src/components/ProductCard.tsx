@@ -17,7 +17,7 @@ import {
   Product,
   ProductCategory,
 } from '../types/product';
-import { compressImageFile, formatExpiryText, getExpiryState } from '../utils/productUtils';
+import { compressImageFile } from '../utils/productUtils';
 import ProductThumbnail from './ProductThumbnail';
 
 interface ProductCardProps {
@@ -40,7 +40,6 @@ export default function ProductCard({
   const [nombre, setNombre] = useState(product.nombre);
   const [categoria, setCategoria] = useState<ProductCategory>(product.categoria);
   const [minimo, setMinimo] = useState(String(product.minimo));
-  const [vencimiento, setVencimiento] = useState(product.vencimiento ?? '');
   const [fotoUrl, setFotoUrl] = useState<string | null>(product.foto_url ?? null);
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState('');
@@ -50,8 +49,6 @@ export default function ProductCard({
 
   const isEmpty = product.cantidad <= 0;
   const isLowStock = product.cantidad <= product.minimo;
-  const expiryState = getExpiryState(product.vencimiento);
-  const expiryLabel = formatExpiryText(product.vencimiento);
 
   const handleEditPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -78,7 +75,6 @@ export default function ProductCard({
       categoria,
       cantidad: product.cantidad,
       minimo: Math.max(0, Number(minimo) || 0),
-      vencimiento: vencimiento || null,
       foto_url: fotoUrl,
     });
     if (ok !== false) {
@@ -90,7 +86,6 @@ export default function ProductCard({
     setNombre(product.nombre);
     setCategoria(product.categoria);
     setMinimo(String(product.minimo));
-    setVencimiento(product.vencimiento ?? '');
     setFotoUrl(product.foto_url ?? null);
     setPhotoError('');
     setConfirmDelete(false);
@@ -189,13 +184,6 @@ export default function ProductCard({
               className="h-11 rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none"
             />
           </div>
-          <input
-            type="date"
-            value={vencimiento}
-            onChange={(e) => setVencimiento(e.target.value)}
-            aria-label="Editar fecha de vencimiento"
-            className="w-full h-11 rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
-          />
         </div>
 
         <div className="flex items-center justify-end gap-2 pt-1">
@@ -245,22 +233,6 @@ export default function ProductCard({
               <span>{product.categoria}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">Mín. {product.minimo}</span>
-              {expiryLabel && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    className={`font-mono tabular-nums ${
-                      expiryState === 'vencido'
-                        ? 'text-red-700 font-semibold'
-                        : expiryState === 'por_vencer'
-                        ? 'text-amber-700 font-semibold'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    {expiryLabel}
-                  </span>
-                </>
-              )}
             </div>
           </div>
         </div>
@@ -321,16 +293,6 @@ export default function ProductCard({
                 <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
               )}
               <span>{isEmpty ? 'Agotado' : 'Stock bajo'}</span>
-            </span>
-          ) : expiryState === 'vencido' ? (
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
-              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Vencido</span>
-            </span>
-          ) : expiryState === 'por_vencer' ? (
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
-              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Por vencer</span>
             </span>
           ) : (
             <span className="text-xs font-medium text-emerald-700">En nivel óptimo</span>

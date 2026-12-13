@@ -13,12 +13,29 @@ export const MEAL_PREFERENCES: MealPreference[] = [
   'Saludable',
 ];
 
+export type WeekDay =
+  | 'Lunes'
+  | 'Martes'
+  | 'Miércoles'
+  | 'Jueves'
+  | 'Viernes'
+  | 'Sábado'
+  | 'Domingo';
+
+export const WEEK_DAYS: WeekDay[] = [
+  'Lunes',
+  'Martes',
+  'Miércoles',
+  'Jueves',
+  'Viernes',
+  'Sábado',
+  'Domingo',
+];
+
 export interface RecipeIngredientInput {
   nombre: string;
   categoria: string;
   cantidad: number;
-  vencimiento: string | null;
-  prioritario?: boolean;
 }
 
 export interface GeneratedRecipe {
@@ -31,6 +48,13 @@ export interface GeneratedRecipe {
   ingredientesAdicionales: string[];
   pasos: string[];
   consejo?: string;
+}
+
+export interface PlannedRecipeEntry {
+  id: string;
+  day: WeekDay;
+  recipe: GeneratedRecipe;
+  savedAt: string;
 }
 
 export interface GenerateRecipesResponse {

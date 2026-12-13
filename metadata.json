@@ -1,6 +1,6 @@
 {
   "name": "Alacena",
-  "description": "Gestor de inventario de despensa para controlar existencias, caducidades y lista de compras.",
-  "requestFramePermissions": [],
+  "description": "Gestor de inventario de despensa para controlar existencias, recetas con IA y lista de compras.",
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

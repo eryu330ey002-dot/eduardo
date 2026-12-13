@@ -1,4 +1,13 @@
-import { CheckCircle2, PlusCircle, ShoppingCart } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  MessageCircle,
+  PlusCircle,
+  Share2,
+  ShoppingCart,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { Product } from '../types/product';
 import ProductThumbnail from './ProductThumbnail';
 
@@ -13,7 +22,52 @@ export default function ShoppingList({
   onRestock,
   onPreviewPhoto,
 }: ShoppingListProps) {
-  const neededProducts = products.filter((p) => p.cantidad <= p.minimo);
+  const [copied, setCopied] = useState(false);
+
+  const neededProducts = useMemo(
+    () => products.filter((p) => p.cantidad <= p.minimo),
+    [products]
+  );
+
+  const shareText = useMemo(() => {
+    if (neededProducts.length === 0) return '';
+    const lines = neededProducts.map((item) => {
+      const suggested = Math.max(1, item.minimo - item.cantidad + 1);
+      return `- ${item.nombre} (${suggested} ${suggested === 1 ? 'unidad' : 'unidades'})`;
+    });
+    return `Lista del súper (${neededProducts.length}):\n${lines.join('\n')}`;
+  }, [neededProducts]);
+
+  const whatsappHref = useMemo(
+    () => `https://wa.me/?text=${encodeURIComponent(shareText)}`,
+    [shareText]
+  );
+
+  const canNativeShare =
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const handleCopy = async () => {
+    if (!shareText) return;
+    try {
+      await navigator.clipboard.writeText(shareText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleNativeShare = async () => {
+    if (!shareText || !canNativeShare) return;
+    try {
+      await navigator.share({
+        title: 'Lista del súper',
+        text: shareText,
+      });
+    } catch {
+      // Ignore share cancellation
+    }
+  };
 
   const handleRestockAll = async () => {
     for (const item of neededProducts) {
@@ -47,14 +101,57 @@ export default function ShoppingList({
             Lista para el súper ({neededProducts.length})
           </h3>
         </div>
-        <button
-          type="button"
-          onClick={handleRestockAll}
-          className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap"
-        >
-          <PlusCircle className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-          <span>Comprar todo sugerido</span>
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap"
+          >
+            {copied ? (
+              <>
+                <Check className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                <span>Copiada</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                <span>Copiar</span>
+              </>
+            )}
+          </button>
+
+          <a
+            href={whatsappHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 active:scale-[0.98] transition-all whitespace-nowrap"
+          >
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+            <span>WhatsApp</span>
+          </a>
+
+          {canNativeShare && (
+            <button
+              type="button"
+              onClick={() => void handleNativeShare()}
+              aria-label="Compartir lista del súper"
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap"
+            >
+              <Share2 className="h-4 w-4 text-slate-600" aria-hidden="true" />
+              <span>Compartir</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleRestockAll}
+            className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap"
+          >
+            <PlusCircle className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+            <span>Comprar todo</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

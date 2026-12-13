@@ -8,6 +8,9 @@
     },
     "api/generate-recipes.ts": {
       "maxDuration": 30
+    },
+    "api/lookup-barcode.ts": {
+      "maxDuration": 15
     }
   },
   "headers": [

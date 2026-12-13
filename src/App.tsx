@@ -8,6 +8,7 @@ import {
   Plus,
   PlusCircle,
   RefreshCw,
+  ScanBarcode,
   Search,
   ShoppingCart,
   Trash2,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AlertsPanel from './components/AlertsPanel';
+import BarcodeScannerModal from './components/BarcodeScannerModal';
 import OfflineIndicator from './components/OfflineIndicator';
 import ProductCard from './components/ProductCard';
 import ProductForm from './components/ProductForm';
@@ -30,10 +32,12 @@ import {
 } from './types/product';
 import { CATEGORY_STYLES } from './utils/categoryStyles';
 import {
-  compressImageFile,
-  exportProductsCsv,
-  getExpiryState,
-} from './utils/productUtils';
+  FrequentProductItem,
+  readFrequentProducts,
+  recordFrequentProduct,
+  removeFrequentProduct,
+} from './utils/frequentProducts';
+import { compressImageFile, exportProductsCsv } from './utils/productUtils';
 
 const LOCAL_STORAGE_KEY = 'despensa_productos_v1';
 const LOCAL_CLEAN_RESET_KEY = 'despensa_clean_start_v2';
@@ -98,6 +102,11 @@ export default function App() {
   const [categoryFilter, setCategoryFilter] = useState<'Todas' | ProductCategory>('Todas');
   const [isAddSheetOpen, setIsAddSheetOpen] = useState(false);
   const [scannedPhotoUrl, setScannedPhotoUrl] = useState<string | null>(null);
+  const [scannedBarcode, setScannedBarcode] = useState<string | null>(null);
+  const [isQuickBarcodeOpen, setIsQuickBarcodeOpen] = useState(false);
+  const [frequentProducts, setFrequentProducts] = useState<FrequentProductItem[]>(
+    () => readFrequentProducts()
+  );
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -110,6 +119,7 @@ export default function App() {
     if (!file) return;
     try {
       const compressed = await compressImageFile(file, 720, 0.82);
+      setScannedBarcode(null);
       setScannedPhotoUrl(compressed);
       setIsAddSheetOpen(true);
     } catch (err) {
@@ -162,11 +172,12 @@ export default function App() {
 
   const addProduct = async (newProduct: NewProductInput): Promise<boolean> => {
     setErrorMsg('');
+    const { codigo_barras: _barcodeIgnored, ...dbPayload } = newProduct;
 
     if (!isSupabaseConfigured || !supabase) {
       const created: Product = {
         id: Date.now(),
-        ...newProduct,
+        ...dbPayload,
         actualizado_en: new Date().toISOString(),
       };
       setProducts((prev) => {
@@ -174,26 +185,33 @@ export default function App() {
         writeLocalProducts(next);
         return next;
       });
+      setFrequentProducts(
+        recordFrequentProduct({
+          nombre: newProduct.nombre,
+          categoria: newProduct.categoria,
+          minimo: newProduct.minimo,
+        })
+      );
       return true;
     }
 
     let { data, error } = await supabase
       .from('productos')
-      .insert([newProduct])
+      .insert([dbPayload])
       .select();
 
     // If Supabase table doesn't have `foto_url` column yet, retry without it and store photo locally by ID
-    if (error && newProduct.foto_url !== undefined) {
-      const { foto_url: _omitted, ...withoutPhoto } = newProduct;
+    if (error && dbPayload.foto_url !== undefined) {
+      const { foto_url: _omitted, ...withoutPhoto } = dbPayload;
       const retry = await supabase
         .from('productos')
         .insert([withoutPhoto])
         .select();
       data = retry.data;
       error = retry.error;
-      if (!error && data && data.length > 0 && newProduct.foto_url) {
-        saveLocalPhotoForId((data[0] as Product).id, newProduct.foto_url);
-        data[0] = { ...(data[0] as Product), foto_url: newProduct.foto_url };
+      if (!error && data && data.length > 0 && dbPayload.foto_url) {
+        saveLocalPhotoForId((data[0] as Product).id, dbPayload.foto_url);
+        data[0] = { ...(data[0] as Product), foto_url: dbPayload.foto_url };
       }
     }
 
@@ -205,6 +223,13 @@ export default function App() {
     if (data && data.length > 0) {
       setProducts((prev) => [data[0] as Product, ...prev]);
     }
+    setFrequentProducts(
+      recordFrequentProduct({
+        nombre: newProduct.nombre,
+        categoria: newProduct.categoria,
+        minimo: newProduct.minimo,
+      })
+    );
     return true;
   };
 
@@ -214,6 +239,16 @@ export default function App() {
 
     const newQty = Math.max(0, current.cantidad + delta);
     const updatedAt = new Date().toISOString();
+
+    if (delta > 0) {
+      setFrequentProducts(
+        recordFrequentProduct({
+          nombre: current.nombre,
+          categoria: current.categoria,
+          minimo: current.minimo,
+        })
+      );
+    }
 
     setProducts((prev) => {
       const next = prev.map((p) =>
@@ -234,6 +269,26 @@ export default function App() {
       setErrorMsg('Error al actualizar cantidad: ' + error.message);
       fetchProducts();
     }
+  };
+
+  const handleDeductIngredients = async (
+    deductions: Array<{ id: number; amount: number }>
+  ) => {
+    for (const d of deductions) {
+      if (d.amount > 0) {
+        await updateQuantity(d.id, -d.amount);
+      }
+    }
+  };
+
+  const handleAddMissingToShopping = async (name: string): Promise<boolean> => {
+    return addProduct({
+      nombre: name,
+      categoria: 'Despensa',
+      cantidad: 0,
+      minimo: 1,
+      vencimiento: null,
+    });
   };
 
   const updateProduct = async (
@@ -346,33 +401,18 @@ export default function App() {
 
   const metrics = useMemo(() => {
     const lowStock = products.filter((p) => p.cantidad <= p.minimo).length;
-    const expiring = products.filter((p) => {
-      if (p.cantidad <= 0) return false;
-      const state = getExpiryState(p.vencimiento);
-      return state === 'vencido' || state === 'por_vencer';
-    }).length;
+    const outOfStock = products.filter((p) => p.cantidad <= 0).length;
     const optimal = Math.max(0, products.length - lowStock);
     const healthPct =
       products.length > 0 ? Math.round((optimal / products.length) * 100) : 100;
-    const totalAlerts = new Set(
-      products
-        .filter((p) => {
-          const state = getExpiryState(p.vencimiento);
-          return (
-            p.cantidad <= p.minimo ||
-            (p.cantidad > 0 && (state === 'vencido' || state === 'por_vencer'))
-          );
-        })
-        .map((p) => p.id)
-    ).size;
 
     return {
       total: products.length,
       optimal,
       lowStock,
-      expiring,
+      outOfStock,
       healthPct,
-      totalAlerts,
+      totalAlerts: lowStock,
     };
   }, [products]);
 
@@ -468,6 +508,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setScannedPhotoUrl(null);
+                setScannedBarcode(null);
                 setIsAddSheetOpen(true);
               }}
               className="hidden lg:inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-emerald-700 text-sm font-semibold text-white hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
@@ -595,13 +636,13 @@ export default function App() {
               onClick={() => setActiveTab('alertas')}
               className="bg-white border border-slate-200/90 rounded-2xl p-4 text-left shadow-xs hover:border-red-300 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[92px]"
             >
-              <span className="text-xs font-medium text-slate-500">Por vencer</span>
+              <span className="text-xs font-medium text-slate-500">Agotados</span>
               <span
                 className={`font-mono text-2xl sm:text-3xl font-bold tabular-nums ${
-                  metrics.expiring > 0 ? 'text-red-700' : 'text-slate-900'
+                  metrics.outOfStock > 0 ? 'text-red-700' : 'text-slate-900'
                 }`}
               >
-                {metrics.expiring}
+                {metrics.outOfStock}
               </span>
             </button>
 
@@ -645,7 +686,17 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 px-3.5 h-11 rounded-2xl bg-emerald-700 text-xs font-semibold text-white shadow-xs hover:bg-emerald-800 active:scale-95 transition-all whitespace-nowrap shrink-0"
                 >
                   <Camera className="h-4 w-4" aria-hidden="true" />
-                  <span>Escanear</span>
+                  <span>Foto</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsQuickBarcodeOpen(true)}
+                  aria-label="Escanear código de barras"
+                  className="inline-flex items-center gap-1.5 px-3.5 h-11 rounded-2xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 active:scale-95 transition-all whitespace-nowrap shrink-0"
+                >
+                  <ScanBarcode className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                  <span>Código</span>
                 </button>
               </div>
 
@@ -819,9 +870,12 @@ export default function App() {
             products={products}
             onOpenAdd={() => {
               setScannedPhotoUrl(null);
+              setScannedBarcode(null);
               setIsAddSheetOpen(true);
             }}
             onPreviewPhoto={setPreviewProduct}
+            onDeductIngredients={handleDeductIngredients}
+            onAddMissingToShopping={handleAddMissingToShopping}
           />
         )}
       </main>
@@ -924,9 +978,31 @@ export default function App() {
         onClose={() => {
           setIsAddSheetOpen(false);
           setScannedPhotoUrl(null);
+          setScannedBarcode(null);
         }}
         onAdd={addProduct}
         initialPhotoUrl={scannedPhotoUrl}
+        initialBarcode={scannedBarcode}
+        frequentProducts={frequentProducts}
+        onRemoveFrequent={(name) =>
+          setFrequentProducts(removeFrequentProduct(name))
+        }
+      />
+
+      <BarcodeScannerModal
+        isOpen={isQuickBarcodeOpen}
+        onClose={() => setIsQuickBarcodeOpen(false)}
+        onBarcodeDetected={(code, fallbackImage) => {
+          setIsQuickBarcodeOpen(false);
+          if (code) {
+            setScannedPhotoUrl(null);
+            setScannedBarcode(code);
+          } else if (fallbackImage) {
+            setScannedBarcode(null);
+            setScannedPhotoUrl(fallbackImage);
+          }
+          setIsAddSheetOpen(true);
+        }}
       />
 
       {previewProduct && previewProduct.foto_url && (

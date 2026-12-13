@@ -16,8 +16,6 @@ interface RecipeInventoryItem {
   nombre: string;
   categoria: string;
   cantidad: number;
-  vencimiento: string | null;
-  prioritario?: boolean;
 }
 
 interface RequestPayload {
@@ -79,11 +77,9 @@ export default async function handler(
   const formatList = (items: RecipeInventoryItem[]) =>
     items
       .slice(0, 45)
-      .map((item) => {
-        const exp = item.vencimiento ? `, vence: ${item.vencimiento}` : '';
-        const prio = item.prioritario ? ' [PRIORIDAD POR VENCIMIENTO]' : '';
-        return `- ${item.nombre} (${item.categoria}, cantidad: ${item.cantidad}${exp})${prio}`;
-      })
+      .map(
+        (item) => `- ${item.nombre} (${item.categoria}, cantidad: ${item.cantidad})`
+      )
       .join('\n');
 
   const hasExplicitSelection = selected.length > 0;
@@ -112,7 +108,7 @@ export default async function handler(
     }
   } else {
     promptParts.push(
-      'INVENTARIO COMPLETO DISPONIBLE (elige las mejores combinaciones y da prioridad a los marcados por vencimiento próximo):',
+      'INVENTARIO COMPLETO DISPONIBLE (elige las mejores combinaciones):',
       formatList(available)
     );
   }

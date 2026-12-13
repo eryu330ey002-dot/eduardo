@@ -97,7 +97,7 @@ export default async function handler(
               'Identifica el nombre del producto en español (incluye marca o peso/contenido si es visible, de forma concisa y natural). ' +
               'Clasifícalo exactamente en una de estas categorías: Despensa, Refrigerador, Congelador, Limpieza u Otros. ' +
               'Cuenta cuántas unidades o paquetes del mismo producto se ven claramente en la imagen (mínimo 1). ' +
-              'Si la fecha de caducidad o vencimiento está impresa y es legible, devuélvela en formato YYYY-MM-DD; si no es legible, devuelve cadena vacía "".',
+              'Si aparece un código de barras legible con sus números (EAN/UPC), devuélvelo en codigoBarras; si no es legible, devuelve "".',
           },
         ],
       },
@@ -124,17 +124,17 @@ export default async function handler(
               type: Type.INTEGER,
               description: 'Stock mínimo sugerido (1 o 2).',
             },
-            vencimiento: {
+            codigoBarras: {
               type: Type.STRING,
               description:
-                'Fecha de caducidad YYYY-MM-DD si es visible y legible, o "" si no.',
+                'Dígitos del código de barras si es visible y legible en la foto, o "" si no.',
             },
             confianza: {
               type: Type.STRING,
               description: 'Nivel de confianza: alta, media o baja.',
             },
           },
-          required: ['nombre', 'categoria', 'cantidad', 'minimo', 'vencimiento'],
+          required: ['nombre', 'categoria', 'cantidad', 'minimo'],
         },
       },
     });
@@ -145,7 +145,7 @@ export default async function handler(
       categoria?: string;
       cantidad?: number;
       minimo?: number;
-      vencimiento?: string;
+      codigoBarras?: string;
       confianza?: string;
     };
 
@@ -155,10 +155,9 @@ export default async function handler(
       ? result.categoria
       : 'Despensa';
 
-    const validDate =
-      typeof result.vencimiento === 'string' &&
-      /^\d{4}-\d{2}-\d{2}$/.test(result.vencimiento)
-        ? result.vencimiento
+    const cleanBarcode =
+      typeof result.codigoBarras === 'string'
+        ? result.codigoBarras.replace(/\D/g, '')
         : '';
 
     res.status(200).json({
@@ -166,7 +165,7 @@ export default async function handler(
       categoria: validCategory,
       cantidad: Math.max(1, Math.round(Number(result.cantidad) || 1)),
       minimo: Math.max(1, Math.round(Number(result.minimo) || 1)),
-      vencimiento: validDate,
+      codigoBarras: cleanBarcode.length >= 6 ? cleanBarcode : undefined,
       confianza: result.confianza || 'media',
     });
   } catch (err: unknown) {
