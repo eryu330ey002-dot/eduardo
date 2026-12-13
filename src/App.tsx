@@ -220,6 +220,8 @@ export default function App() {
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
   const quickScanInputRef = useRef<HTMLInputElement>(null);
+  const clearedPhotoIdsRef = useRef<Set<number>>(new Set());
+  const clearedBarcodeIdsRef = useRef<Set<number>>(new Set());
 
   const handleQuickScanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -312,17 +314,23 @@ export default function App() {
             return;
           }
 
+          const rawNew =
+            payload.new && typeof payload.new === 'object'
+              ? (payload.new as Record<string, unknown>)
+              : null;
           const sanitized = sanitizeProduct(payload.new);
           if (!sanitized) return;
 
-          const hydrated: Product = {
-            ...sanitized,
-            foto_url: sanitized.foto_url ?? localPhotos[String(sanitized.id)] ?? null,
-            codigo_barras:
-              sanitized.codigo_barras ?? localBarcodes[String(sanitized.id)] ?? null,
-          };
-
           if (payload.eventType === 'INSERT') {
+            const hydrated: Product = {
+              ...sanitized,
+              foto_url:
+                sanitized.foto_url ?? localPhotos[String(sanitized.id)] ?? null,
+              codigo_barras:
+                sanitized.codigo_barras ??
+                localBarcodes[String(sanitized.id)] ??
+                null,
+            };
             setLocalPendingSyncCount(0);
             setProducts((prev) => {
               if (prev.some((item) => item.id === hydrated.id)) {
@@ -334,9 +342,96 @@ export default function App() {
           }
 
           if (payload.eventType === 'UPDATE') {
-            setProducts((prev) =>
-              prev.map((item) => (item.id === hydrated.id ? hydrated : item))
+            const hasValidRemotePhoto =
+              typeof rawNew?.foto_url === 'string' &&
+              rawNew.foto_url.trim().length > 0;
+            const photoWasNullInPayload =
+              Boolean(rawNew) &&
+              'foto_url' in rawNew! &&
+              rawNew!.foto_url === null;
+            const photoExplicitlyCleared = clearedPhotoIdsRef.current.has(
+              sanitized.id
             );
+
+            const hasValidRemoteBarcode =
+              typeof rawNew?.codigo_barras === 'string' &&
+              rawNew.codigo_barras.trim().length > 0;
+            const barcodeExplicitlyCleared = clearedBarcodeIdsRef.current.has(
+              sanitized.id
+            );
+
+            let shouldVerifyRemotePhotoNull = false;
+
+            setProducts((prev) =>
+              prev.map((item) => {
+                if (item.id !== sanitized.id) return item;
+
+                let resolvedPhoto: string | null;
+                if (hasValidRemotePhoto) {
+                  resolvedPhoto = sanitized.foto_url ?? null;
+                } else if (photoExplicitlyCleared) {
+                  resolvedPhoto = null;
+                } else {
+                  resolvedPhoto =
+                    item.foto_url ?? localPhotos[String(sanitized.id)] ?? null;
+                  if (photoWasNullInPayload && item.foto_url) {
+                    shouldVerifyRemotePhotoNull = true;
+                  }
+                }
+
+                let resolvedBarcode: string | null;
+                if (hasValidRemoteBarcode) {
+                  resolvedBarcode = sanitized.codigo_barras ?? null;
+                } else if (barcodeExplicitlyCleared) {
+                  resolvedBarcode = null;
+                } else {
+                  resolvedBarcode =
+                    item.codigo_barras ??
+                    localBarcodes[String(sanitized.id)] ??
+                    null;
+                }
+
+                return {
+                  ...sanitized,
+                  foto_url: resolvedPhoto,
+                  codigo_barras: resolvedBarcode,
+                };
+              })
+            );
+
+            if (shouldVerifyRemotePhotoNull) {
+              void client
+                .from('productos')
+                .select('foto_url')
+                .eq('id', sanitized.id)
+                .maybeSingle()
+                .then(({ data: remoteRow, error: remoteErr }) => {
+                  if (remoteErr || !remoteRow) return;
+                  const truePhoto =
+                    typeof remoteRow.foto_url === 'string' &&
+                    remoteRow.foto_url.trim().length > 0
+                      ? remoteRow.foto_url
+                      : null;
+                  if (truePhoto === null) {
+                    const hasLocalFallback = Boolean(
+                      readLocalPhotoMap()[String(sanitized.id)]
+                    );
+                    if (!hasLocalFallback) {
+                      setProducts((curr) =>
+                        curr.map((p) =>
+                          p.id === sanitized.id ? { ...p, foto_url: null } : p
+                        )
+                      );
+                    }
+                  } else {
+                    setProducts((curr) =>
+                      curr.map((p) =>
+                        p.id === sanitized.id ? { ...p, foto_url: truePhoto } : p
+                      )
+                    );
+                  }
+                });
+            }
           }
         }
       )
@@ -708,12 +803,34 @@ export default function App() {
       return true;
     }
 
+    if (updates.foto_url === null) {
+      clearedPhotoIdsRef.current.add(id);
+      saveLocalPhotoForId(id, null);
+      window.setTimeout(() => {
+        clearedPhotoIdsRef.current.delete(id);
+      }, 6000);
+    } else if (typeof updates.foto_url === 'string' && updates.foto_url) {
+      clearedPhotoIdsRef.current.delete(id);
+    }
+
+    if (updates.codigo_barras === null) {
+      clearedBarcodeIdsRef.current.add(id);
+      saveLocalBarcodeForId(id, null);
+      window.setTimeout(() => {
+        clearedBarcodeIdsRef.current.delete(id);
+      }, 6000);
+    } else if (typeof updates.codigo_barras === 'string' && updates.codigo_barras) {
+      clearedBarcodeIdsRef.current.delete(id);
+    }
+
     const { errorMessage } = await updateProductInSupabase(id, {
       ...updates,
       actualizado_en: updatedAt,
     });
 
     if (errorMessage) {
+      clearedPhotoIdsRef.current.delete(id);
+      clearedBarcodeIdsRef.current.delete(id);
       setErrorMsg('Error al actualizar producto: ' + errorMessage);
       return false;
     }
