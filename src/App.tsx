@@ -118,7 +118,7 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 720, 0.82);
+      const compressed = await compressImageFile(file, 1024, 0.85);
       setScannedBarcode(null);
       setScannedPhotoUrl(compressed);
       setIsAddSheetOpen(true);
@@ -994,13 +994,8 @@ export default function App() {
         onClose={() => setIsQuickBarcodeOpen(false)}
         onBarcodeDetected={(code, fallbackImage) => {
           setIsQuickBarcodeOpen(false);
-          if (code) {
-            setScannedPhotoUrl(null);
-            setScannedBarcode(code);
-          } else if (fallbackImage) {
-            setScannedBarcode(null);
-            setScannedPhotoUrl(fallbackImage);
-          }
+          setScannedPhotoUrl(fallbackImage ?? null);
+          setScannedBarcode(code || null);
           setIsAddSheetOpen(true);
         }}
       />

@@ -93,10 +93,11 @@ export default async function handler(
           },
           {
             text:
-              'Analiza esta foto de un producto de despensa, refrigerador, congelador o limpieza del hogar. ' +
-              'Identifica el nombre del producto en español (incluye marca o peso/contenido si es visible, de forma concisa y natural). ' +
+              'Analiza cuidadosamente esta imagen de un producto de supermercado, despensa, refrigerador, congelador o limpieza del hogar. ' +
+              'Lee todas las etiquetas, marca, tipo de producto, sabor/variedad y peso o volumen impresos en el empaque. ' +
+              'Devuelve el nombre del producto en español de forma clara y natural (por ejemplo: "Leche entera Lala 1L" o "Arroz SOS 1kg"). ' +
               'Clasifícalo exactamente en una de estas categorías: Despensa, Refrigerador, Congelador, Limpieza u Otros. ' +
-              'Cuenta cuántas unidades o paquetes del mismo producto se ven claramente en la imagen (mínimo 1). ' +
+              'Cuenta cuántas unidades o paquetes del mismo producto aparecen en la imagen (mínimo 1). ' +
               'Si aparece un código de barras legible con sus números (EAN/UPC), devuélvelo en codigoBarras; si no es legible, devuelve "".',
           },
         ],

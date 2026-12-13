@@ -25,11 +25,16 @@ export function exportProductsCsv(products: Product[]): void {
 
 export function compressImageFile(
   file: File,
-  maxDimension = 520,
-  quality = 0.8
+  maxDimension = 720,
+  quality = 0.84
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) {
+    const looksLikeImage =
+      !file.type ||
+      file.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp|gif|heic|heif|bmp|avif)$/i.test(file.name);
+
+    if (!looksLikeImage) {
       reject(new Error('El archivo seleccionado no es una imagen válida.'));
       return;
     }

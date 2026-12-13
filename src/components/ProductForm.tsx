@@ -198,10 +198,25 @@ export default function ProductForm({
       lastAutoScannedRef.current = null;
       lastAutoBarcodeRef.current = null;
       setIsBarcodeScannerOpen(false);
+      setNombre('');
+      setCantidad('1');
+      setMinimo('1');
+      setCodigoBarras('');
+      setFotoUrl(null);
+      setPhotoError('');
+      setScanNotice('');
       return;
     }
 
-    if (initialPhotoUrl && lastAutoScannedRef.current !== initialPhotoUrl) {
+    if (initialBarcode && lastAutoBarcodeRef.current !== initialBarcode) {
+      lastAutoBarcodeRef.current = initialBarcode;
+      lastAutoScannedRef.current = initialPhotoUrl ?? null;
+      setFotoUrl(initialPhotoUrl ?? null);
+      setNombre('');
+      setCantidad('1');
+      setMinimo('1');
+      void runBarcodeLookup(initialBarcode, initialPhotoUrl ?? undefined);
+    } else if (initialPhotoUrl && lastAutoScannedRef.current !== initialPhotoUrl) {
       lastAutoScannedRef.current = initialPhotoUrl;
       setFotoUrl(initialPhotoUrl);
       setNombre('');
@@ -211,13 +226,6 @@ export default function ProductForm({
       setPhotoError('');
       setScanNotice('');
       void runRecognition(initialPhotoUrl);
-    } else if (initialBarcode && lastAutoBarcodeRef.current !== initialBarcode) {
-      lastAutoBarcodeRef.current = initialBarcode;
-      setFotoUrl(null);
-      setNombre('');
-      setCantidad('1');
-      setMinimo('1');
-      void runBarcodeLookup(initialBarcode);
     }
   }, [isOpen, initialPhotoUrl, initialBarcode, runRecognition, runBarcodeLookup]);
 
@@ -241,12 +249,10 @@ export default function ProductForm({
     setScanNotice('');
     setProcessingPhoto(true);
     try {
-      const compressed = await compressImageFile(file, 720, 0.82);
+      const compressed = await compressImageFile(file, 1024, 0.85);
       setFotoUrl(compressed);
       setProcessingPhoto(false);
-      if (!nombre.trim()) {
-        await runRecognition(compressed);
-      }
+      await runRecognition(compressed);
     } catch (err) {
       setProcessingPhoto(false);
       setPhotoError(
@@ -499,6 +505,13 @@ export default function ProductForm({
                     Quitar código
                   </button>
                 </div>
+              )}
+
+              {recognizing && (
+                <p className="flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                  <span>Analizando la imagen con IA para completar los datos...</span>
+                </p>
               )}
 
               {scanNotice && (
