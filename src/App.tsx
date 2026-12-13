@@ -23,7 +23,11 @@ import ProductForm from './components/ProductForm';
 import PWAInstallButton from './components/PWAInstallButton';
 import RecipesPanel from './components/RecipesPanel';
 import ShoppingList from './components/ShoppingList';
-import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
+import {
+  isSupabaseConfigured,
+  supabase,
+  supabaseConfigError,
+} from './lib/supabaseClient';
 import {
   NewProductInput,
   PRODUCT_CATEGORIES,
@@ -255,6 +259,9 @@ export default function App() {
     if (!isSupabaseConfigured || !supabase) {
       setProducts(readLocalProducts());
       setLocalPendingSyncCount(0);
+      if (!silent && supabaseConfigError) {
+        setErrorMsg(supabaseConfigError);
+      }
       if (!silent) setLoading(false);
       return;
     }
