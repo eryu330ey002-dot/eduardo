@@ -170,10 +170,31 @@ function normalizeLookupName(value: string): string {
     .replace(/\s+/g, ' ');
 }
 
+function readExistingLocalProductsOnly(): Product[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(sanitizeProduct)
+      .filter((item): item is Product => item !== null);
+  } catch {
+    return [];
+  }
+}
+
+function isMissingColumnError(message: string, column: string): boolean {
+  const lower = message.toLowerCase();
+  return lower.includes(column.toLowerCase()) && (lower.includes('column') || lower.includes('schema'));
+}
+
 export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [localPendingSyncCount, setLocalPendingSyncCount] = useState(0);
+  const [migratingLocalToCloud, setMigratingLocalToCloud] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('inventario');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'Todas' | ProductCategory>('Todas');
@@ -212,13 +233,29 @@ export default function App() {
     }
   };
 
-  const fetchProducts = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg('');
+  const mergeRemoteRows = useCallback((rows: unknown[]): Product[] => {
+    const localPhotos = readLocalPhotoMap();
+    const localBarcodes = readLocalBarcodeMap();
+    return rows
+      .map(sanitizeProduct)
+      .filter((item): item is Product => item !== null)
+      .map((item) => ({
+        ...item,
+        foto_url: item.foto_url ?? localPhotos[String(item.id)] ?? null,
+        codigo_barras: item.codigo_barras ?? localBarcodes[String(item.id)] ?? null,
+      }));
+  }, []);
+
+  const fetchProducts = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg('');
+    }
 
     if (!isSupabaseConfigured || !supabase) {
       setProducts(readLocalProducts());
-      setLoading(false);
+      setLocalPendingSyncCount(0);
+      if (!silent) setLoading(false);
       return;
     }
 
@@ -228,25 +265,93 @@ export default function App() {
       .order('id', { ascending: false });
 
     if (error) {
-      setErrorMsg('No se pudieron cargar los productos: ' + error.message);
+      if (!silent) {
+        setErrorMsg('No se pudieron cargar los productos: ' + error.message);
+      }
     } else {
-      const localPhotos = readLocalPhotoMap();
-      const localBarcodes = readLocalBarcodeMap();
-      const merged = (Array.isArray(data) ? data : [])
-        .map(sanitizeProduct)
-        .filter((item): item is Product => item !== null)
-        .map((item) => ({
-          ...item,
-          foto_url: item.foto_url ?? localPhotos[String(item.id)] ?? null,
-          codigo_barras: item.codigo_barras ?? localBarcodes[String(item.id)] ?? null,
-        }));
+      const merged = mergeRemoteRows(Array.isArray(data) ? data : []);
       setProducts(merged);
+      if (merged.length === 0) {
+        setLocalPendingSyncCount(readExistingLocalProductsOnly().length);
+      } else {
+        setLocalPendingSyncCount(0);
+      }
     }
-    setLoading(false);
-  }, []);
+    if (!silent) setLoading(false);
+  }, [mergeRemoteRows]);
 
   useEffect(() => {
-    fetchProducts();
+    void fetchProducts(false);
+  }, [fetchProducts]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+
+    const client = supabase;
+    const channel = client
+      .channel('productos-house-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'productos' },
+        (payload) => {
+          const localPhotos = readLocalPhotoMap();
+          const localBarcodes = readLocalBarcodeMap();
+
+          if (payload.eventType === 'DELETE') {
+            const deletedId = Number((payload.old as { id?: unknown } | null)?.id);
+            if (Number.isFinite(deletedId)) {
+              setProducts((prev) => prev.filter((item) => item.id !== deletedId));
+            }
+            return;
+          }
+
+          const sanitized = sanitizeProduct(payload.new);
+          if (!sanitized) return;
+
+          const hydrated: Product = {
+            ...sanitized,
+            foto_url: sanitized.foto_url ?? localPhotos[String(sanitized.id)] ?? null,
+            codigo_barras:
+              sanitized.codigo_barras ?? localBarcodes[String(sanitized.id)] ?? null,
+          };
+
+          if (payload.eventType === 'INSERT') {
+            setLocalPendingSyncCount(0);
+            setProducts((prev) => {
+              if (prev.some((item) => item.id === hydrated.id)) {
+                return prev.map((item) => (item.id === hydrated.id ? hydrated : item));
+              }
+              return [hydrated, ...prev];
+            });
+            return;
+          }
+
+          if (payload.eventType === 'UPDATE') {
+            setProducts((prev) =>
+              prev.map((item) => (item.id === hydrated.id ? hydrated : item))
+            );
+          }
+        }
+      )
+      .subscribe();
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        void fetchProducts(true);
+      }
+    };
+    const handleOnlineSync = () => {
+      void fetchProducts(true);
+    };
+
+    document.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('online', handleOnlineSync);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('online', handleOnlineSync);
+      void client.removeChannel(channel);
+    };
   }, [fetchProducts]);
 
   useEffect(() => {
@@ -258,14 +363,151 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKey);
   }, [previewProduct]);
 
+  const insertProductInSupabase = async (
+    newProduct: NewProductInput
+  ): Promise<{ saved: Product | null; errorMessage?: string }> => {
+    if (!supabase) return { saved: null, errorMessage: 'Supabase no configurado.' };
+
+    const basePayload: Record<string, unknown> = {
+      nombre: newProduct.nombre,
+      categoria: newProduct.categoria,
+      cantidad: newProduct.cantidad,
+      minimo: newProduct.minimo,
+      vencimiento: newProduct.vencimiento ?? null,
+      foto_url: newProduct.foto_url ?? null,
+      codigo_barras: newProduct.codigo_barras ?? null,
+      actualizado_en: new Date().toISOString(),
+    };
+
+    const optionalCols = ['codigo_barras', 'foto_url', 'vencimiento', 'actualizado_en'];
+    let currentPayload = { ...basePayload };
+
+    for (let attempt = 0; attempt <= optionalCols.length; attempt++) {
+      const { data, error } = await supabase
+        .from('productos')
+        .insert([currentPayload])
+        .select();
+
+      if (!error && data && data.length > 0) {
+        const saved = sanitizeProduct(data[0]) ?? (data[0] as Product);
+        if (newProduct.foto_url && !saved.foto_url) {
+          saveLocalPhotoForId(saved.id, newProduct.foto_url);
+        }
+        if (newProduct.codigo_barras && !saved.codigo_barras) {
+          saveLocalBarcodeForId(saved.id, newProduct.codigo_barras);
+        }
+        return {
+          saved: {
+            ...saved,
+            foto_url: saved.foto_url ?? newProduct.foto_url ?? null,
+            codigo_barras: saved.codigo_barras ?? newProduct.codigo_barras ?? null,
+          },
+        };
+      }
+
+      if (!error) {
+        return { saved: null, errorMessage: 'No se recibió confirmación al guardar.' };
+      }
+
+      const missingCol = optionalCols.find(
+        (col) => col in currentPayload && isMissingColumnError(error.message, col)
+      );
+      if (!missingCol) {
+        return { saved: null, errorMessage: error.message };
+      }
+      const nextPayload = { ...currentPayload };
+      delete nextPayload[missingCol];
+      currentPayload = nextPayload;
+    }
+
+    return { saved: null, errorMessage: 'No se pudo guardar el producto en Supabase.' };
+  };
+
+  const updateProductInSupabase = async (
+    id: number,
+    payload: Record<string, unknown>
+  ): Promise<{ errorMessage?: string }> => {
+    if (!supabase) return { errorMessage: 'Supabase no configurado.' };
+
+    const optionalCols = ['codigo_barras', 'foto_url', 'vencimiento', 'actualizado_en'];
+    let currentPayload = { ...payload };
+
+    for (let attempt = 0; attempt <= optionalCols.length; attempt++) {
+      const { error } = await supabase
+        .from('productos')
+        .update(currentPayload)
+        .eq('id', id);
+
+      if (!error) {
+        if (typeof payload.foto_url === 'string' || payload.foto_url === null) {
+          if (!('foto_url' in currentPayload)) {
+            saveLocalPhotoForId(id, payload.foto_url as string | null);
+          }
+        }
+        if (typeof payload.codigo_barras === 'string' || payload.codigo_barras === null) {
+          if (!('codigo_barras' in currentPayload)) {
+            saveLocalBarcodeForId(id, payload.codigo_barras as string | null);
+          }
+        }
+        return {};
+      }
+
+      const missingCol = optionalCols.find(
+        (col) => col in currentPayload && isMissingColumnError(error.message, col)
+      );
+      if (!missingCol) {
+        return { errorMessage: error.message };
+      }
+      const nextPayload = { ...currentPayload };
+      delete nextPayload[missingCol];
+      currentPayload = nextPayload;
+    }
+
+    return { errorMessage: 'No se pudo actualizar el producto en Supabase.' };
+  };
+
+  const migrateLocalProductsToCloud = async () => {
+    if (!isSupabaseConfigured || !supabase || migratingLocalToCloud) return;
+    const localItems = readExistingLocalProductsOnly();
+    if (localItems.length === 0) {
+      setLocalPendingSyncCount(0);
+      return;
+    }
+
+    setMigratingLocalToCloud(true);
+    setErrorMsg('');
+    const uploaded: Product[] = [];
+
+    for (const item of localItems) {
+      const { saved, errorMessage } = await insertProductInSupabase({
+        nombre: item.nombre,
+        categoria: item.categoria,
+        cantidad: item.cantidad,
+        minimo: item.minimo,
+        vencimiento: item.vencimiento ?? null,
+        foto_url: item.foto_url ?? null,
+        codigo_barras: item.codigo_barras ?? null,
+      });
+      if (errorMessage) {
+        setErrorMsg('Error al subir productos a la nube: ' + errorMessage);
+        setMigratingLocalToCloud(false);
+        return;
+      }
+      if (saved) uploaded.push(saved);
+    }
+
+    setProducts(uploaded);
+    setLocalPendingSyncCount(0);
+    setMigratingLocalToCloud(false);
+  };
+
   const addProduct = async (newProduct: NewProductInput): Promise<boolean> => {
     setErrorMsg('');
-    const { codigo_barras: _barcodeIgnored, ...dbPayload } = newProduct;
 
     if (!isSupabaseConfigured || !supabase) {
       const created: Product = {
         id: Date.now(),
-        ...dbPayload,
+        ...newProduct,
         codigo_barras: newProduct.codigo_barras ?? null,
         actualizado_en: new Date().toISOString(),
       };
@@ -284,41 +526,19 @@ export default function App() {
       return true;
     }
 
-    let { data, error } = await supabase
-      .from('productos')
-      .insert([dbPayload])
-      .select();
-
-    // If Supabase table doesn't have `foto_url` column yet, retry without it and store photo locally by ID
-    if (error && dbPayload.foto_url !== undefined) {
-      const { foto_url: _omitted, ...withoutPhoto } = dbPayload;
-      const retry = await supabase
-        .from('productos')
-        .insert([withoutPhoto])
-        .select();
-      data = retry.data;
-      error = retry.error;
-      if (!error && data && data.length > 0 && dbPayload.foto_url) {
-        saveLocalPhotoForId((data[0] as Product).id, dbPayload.foto_url);
-        data[0] = { ...(data[0] as Product), foto_url: dbPayload.foto_url };
-      }
-    }
-
-    if (error) {
-      setErrorMsg('Error al guardar: ' + error.message);
+    const { saved, errorMessage } = await insertProductInSupabase(newProduct);
+    if (errorMessage || !saved) {
+      setErrorMsg('Error al guardar: ' + (errorMessage || 'Error desconocido'));
       return false;
     }
 
-    if (data && data.length > 0) {
-      const saved = data[0] as Product;
-      if (newProduct.codigo_barras) {
-        saveLocalBarcodeForId(saved.id, newProduct.codigo_barras);
+    setLocalPendingSyncCount(0);
+    setProducts((prev) => {
+      if (prev.some((item) => item.id === saved.id)) {
+        return prev.map((item) => (item.id === saved.id ? saved : item));
       }
-      setProducts((prev) => [
-        { ...saved, codigo_barras: newProduct.codigo_barras ?? saved.codigo_barras ?? null },
-        ...prev,
-      ]);
-    }
+      return [saved, ...prev];
+    });
     setFrequentProducts(
       recordFrequentProduct({
         nombre: newProduct.nombre,
@@ -356,14 +576,14 @@ export default function App() {
 
     if (!isSupabaseConfigured || !supabase) return;
 
-    const { error } = await supabase
-      .from('productos')
-      .update({ cantidad: newQty, actualizado_en: updatedAt })
-      .eq('id', id);
+    const { errorMessage: qtyErr } = await updateProductInSupabase(id, {
+      cantidad: newQty,
+      actualizado_en: updatedAt,
+    });
 
-    if (error) {
-      setErrorMsg('Error al actualizar cantidad: ' + error.message);
-      fetchProducts();
+    if (qtyErr) {
+      setErrorMsg('Error al actualizar cantidad: ' + qtyErr);
+      void fetchProducts(true);
     }
   };
 
@@ -414,34 +634,17 @@ export default function App() {
       cantidad: newQty,
       actualizado_en: updatedAt,
     };
-    const shouldAttachPhoto = !current.foto_url && Boolean(fotoUrl);
-    if (shouldAttachPhoto) {
+    if (!current.foto_url && fotoUrl) {
       updatePayload.foto_url = fotoUrl;
     }
-
-    let { error } = await supabase
-      .from('productos')
-      .update(updatePayload)
-      .eq('id', id);
-
-    if (error && shouldAttachPhoto) {
-      const retry = await supabase
-        .from('productos')
-        .update({ cantidad: newQty, actualizado_en: updatedAt })
-        .eq('id', id);
-      error = retry.error;
-      if (!error && fotoUrl) {
-        saveLocalPhotoForId(id, fotoUrl);
-      }
+    if (!current.codigo_barras && codigoBarras) {
+      updatePayload.codigo_barras = codigoBarras;
     }
 
-    if (error) {
-      setErrorMsg('Error al sumar al inventario: ' + error.message);
+    const { errorMessage } = await updateProductInSupabase(id, updatePayload);
+    if (errorMessage) {
+      setErrorMsg('Error al sumar al inventario: ' + errorMessage);
       return false;
-    }
-
-    if (codigoBarras) {
-      saveLocalBarcodeForId(id, codigoBarras);
     }
 
     setProducts((prev) =>
@@ -486,7 +689,6 @@ export default function App() {
   ): Promise<boolean> => {
     setErrorMsg('');
     const updatedAt = new Date().toISOString();
-    const { codigo_barras: updatedBarcode, ...dbUpdates } = updates;
 
     if (!isSupabaseConfigured || !supabase) {
       setProducts((prev) => {
@@ -499,30 +701,14 @@ export default function App() {
       return true;
     }
 
-    let { error } = await supabase
-      .from('productos')
-      .update({ ...dbUpdates, actualizado_en: updatedAt })
-      .eq('id', id);
+    const { errorMessage } = await updateProductInSupabase(id, {
+      ...updates,
+      actualizado_en: updatedAt,
+    });
 
-    if (error && dbUpdates.foto_url !== undefined) {
-      const { foto_url: _omitted, ...withoutPhoto } = dbUpdates;
-      const retry = await supabase
-        .from('productos')
-        .update({ ...withoutPhoto, actualizado_en: updatedAt })
-        .eq('id', id);
-      error = retry.error;
-      if (!error) {
-        saveLocalPhotoForId(id, dbUpdates.foto_url);
-      }
-    }
-
-    if (error) {
-      setErrorMsg('Error al actualizar producto: ' + error.message);
+    if (errorMessage) {
+      setErrorMsg('Error al actualizar producto: ' + errorMessage);
       return false;
-    }
-
-    if (updatedBarcode !== undefined) {
-      saveLocalBarcodeForId(id, updatedBarcode);
     }
 
     setProducts((prev) =>
@@ -740,11 +926,32 @@ export default function App() {
             </div>
             <button
               type="button"
-              onClick={fetchProducts}
+              onClick={() => void fetchProducts(false)}
               className="inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-2 whitespace-nowrap"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Reintentar</span>
+            </button>
+          </div>
+        )}
+
+        {isSupabaseConfigured && localPendingSyncCount > 0 && products.length === 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+            <span>
+              Tienes{' '}
+              <strong className="font-semibold">{localPendingSyncCount}</strong>{' '}
+              {localPendingSyncCount === 1
+                ? 'producto guardado en este dispositivo'
+                : 'productos guardados en este dispositivo'}
+              . ¿Quieres subirlos a Supabase para compartirlos en tu casa?
+            </span>
+            <button
+              type="button"
+              disabled={migratingLocalToCloud}
+              onClick={() => void migrateLocalProductsToCloud()}
+              className="px-4 min-h-[38px] rounded-xl bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap"
+            >
+              {migratingLocalToCloud ? 'Subiendo...' : 'Subir a la nube'}
             </button>
           </div>
         )}
