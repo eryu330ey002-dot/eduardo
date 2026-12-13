@@ -55,13 +55,6 @@ interface RecognizedProductPayload {
   error?: string;
 }
 
-interface BarcodeLookupPayload {
-  found?: boolean;
-  barcode?: string;
-  nombre?: string;
-  categoria?: ProductCategory;
-}
-
 function normalizeProductName(value: string): string {
   return value
     .trim()
@@ -154,7 +147,16 @@ export default function ProductForm({
         body: JSON.stringify({ imageDataUrl: dataUrl }),
       });
 
-      const data = (await res.json()) as RecognizedProductPayload;
+      const rawText = await res.text();
+      let data: RecognizedProductPayload = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as RecognizedProductPayload) : {};
+      } catch {
+        throw new Error(
+          'No se pudo analizar la foto en este momento. La imagen quedó guardada: puedes escribir o ajustar el nombre manualmente.'
+        );
+      }
+
       if (!res.ok) {
         throw new Error(
           data.error || 'No se pudo identificar el producto en la foto.'
@@ -175,7 +177,7 @@ export default function ProductForm({
       if (typeof data.minimo === 'number' && data.minimo >= 1) {
         setMinimo(String(data.minimo));
       }
-      if (data.codigoBarras) {
+      if (data.codigoBarras && !codigoBarras.trim()) {
         setCodigoBarras(data.codigoBarras);
       }
 
@@ -191,7 +193,7 @@ export default function ProductForm({
     } finally {
       setRecognizing(false);
     }
-  }, []);
+  }, [codigoBarras]);
 
   const runBarcodeLookup = useCallback(
     async (rawCode: string, fallbackImageDataUrl?: string) => {
@@ -200,7 +202,7 @@ export default function ProductForm({
       setPhotoError('');
       setScanNotice('');
 
-      if (!clean && fallbackImageDataUrl) {
+      if (!clean && fallbackImageDataUrl && !fotoUrl && !nombre.trim()) {
         setFotoUrl(fallbackImageDataUrl);
         await runRecognition(fallbackImageDataUrl);
         return;
@@ -210,6 +212,16 @@ export default function ProductForm({
 
       setCodigoBarras(clean);
       setForceCreateNew(false);
+
+      // Si ya hay descripción o foto cargada en el formulario, SOLO vinculamos el código
+      // para no sobrescribir ni entrar en conflicto con la imagen/descripción actual.
+      if (nombre.trim().length > 0 || fotoUrl !== null) {
+        setScanNotice(
+          `Código ${clean} leído y vinculado. Se guardará asociado a este producto y su imagen.`
+        );
+        return;
+      }
+
       setAddExistingQty('1');
 
       const existingByCode = existingProducts.find(
@@ -221,6 +233,9 @@ export default function ProductForm({
         setNombre(existingByCode.nombre);
         setCategoria(existingByCode.categoria);
         setMinimo(String(existingByCode.minimo));
+        if (existingByCode.foto_url) {
+          setFotoUrl(existingByCode.foto_url);
+        }
         setScanNotice(
           `Código ${clean} coincide con "${existingByCode.nombre}" de tu inventario.`
         );
@@ -229,55 +244,28 @@ export default function ProductForm({
 
       const localMatch = lookupLocalBarcode(clean);
       if (localMatch) {
-        setNombre(localMatch.nombre);
-        setCategoria(localMatch.categoria);
-        setMinimo(String(localMatch.minimo));
+        const matchedProd = existingProducts.find(
+          (item) =>
+            normalizeProductName(item.nombre) ===
+            normalizeProductName(localMatch.nombre)
+        );
+        setNombre(matchedProd ? matchedProd.nombre : localMatch.nombre);
+        setCategoria(matchedProd ? matchedProd.categoria : localMatch.categoria);
+        setMinimo(String(matchedProd ? matchedProd.minimo : localMatch.minimo));
+        if (matchedProd?.foto_url) {
+          setFotoUrl(matchedProd.foto_url);
+        }
         setScanNotice(
           `Código ${clean} reconocido de tu historial: ${localMatch.nombre}.`
         );
         return;
       }
 
-      setRecognizing(true);
-      try {
-        const res = await fetch('/api/lookup-barcode', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ barcode: clean }),
-        });
-
-        if (res.ok) {
-          const data = (await res.json()) as BarcodeLookupPayload;
-          if (data.found && data.nombre) {
-            setNombre(data.nombre);
-            if (data.categoria && PRODUCT_CATEGORIES.includes(data.categoria)) {
-              setCategoria(data.categoria);
-            }
-            setScanNotice(`Código ${clean} encontrado: ${data.nombre}.`);
-            setRecognizing(false);
-            return;
-          }
-        }
-
-        if (fallbackImageDataUrl) {
-          setFotoUrl(fallbackImageDataUrl);
-          setRecognizing(false);
-          await runRecognition(fallbackImageDataUrl);
-          return;
-        }
-
-        setScanNotice(
-          `Código ${clean} leído. Escribe el nombre una vez para recordarlo automáticamente.`
-        );
-      } catch {
-        setPhotoError(
-          `No se pudo consultar el código ${clean}. Escribe el nombre para guardarlo en tu historial.`
-        );
-      } finally {
-        setRecognizing(false);
-      }
+      setScanNotice(
+        `Código ${clean} leído. Toma una foto del producto para completar su descripción e imagen, o escríbela abajo.`
+      );
     },
-    [existingProducts, runRecognition]
+    [existingProducts, fotoUrl, nombre, runRecognition]
   );
 
   useEffect(() => {
@@ -342,10 +330,19 @@ export default function ProductForm({
     setScanNotice('');
     setProcessingPhoto(true);
     try {
-      const compressed = await compressImageFile(file, 1024, 0.85);
+      const compressed = await compressImageFile(file, 880, 0.82);
       setFotoUrl(compressed);
       setProcessingPhoto(false);
-      await runRecognition(compressed);
+
+      // Si el usuario ya ingresó o seleccionó una descripción, solo adjuntamos la foto sin entrar en conflicto;
+      // si aún no hay descripción, la IA identifica automáticamente el producto desde la foto.
+      if (nombre.trim().length > 0) {
+        setScanNotice(
+          'Foto agregada. Si quieres que la IA actualice la descripción desde la imagen, toca Detectar.'
+        );
+      } else {
+        await runRecognition(compressed);
+      }
     } catch (err) {
       setProcessingPhoto(false);
       setPhotoError(
@@ -888,10 +885,10 @@ export default function ProductForm({
 
       <BarcodeScannerModal
         isOpen={isBarcodeScannerOpen}
+        barcodeOnly
+        title="Leer código de barras"
         onClose={() => setIsBarcodeScannerOpen(false)}
-        onBarcodeDetected={(code, fallbackImage) =>
-          void runBarcodeLookup(code, fallbackImage)
-        }
+        onBarcodeDetected={(code) => void runBarcodeLookup(code)}
       />
     </>
   );

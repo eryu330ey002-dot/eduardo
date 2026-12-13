@@ -51,10 +51,16 @@ export default async function handler(
     return;
   }
 
-  const body =
-    typeof req.body === 'string'
-      ? (JSON.parse(req.body) as { barcode?: string })
-      : (req.body as { barcode?: string } | undefined);
+  let body: { barcode?: string } | undefined;
+  try {
+    body =
+      typeof req.body === 'string'
+        ? (JSON.parse(req.body) as { barcode?: string })
+        : (req.body as { barcode?: string } | undefined);
+  } catch {
+    res.status(400).json({ error: 'Solicitud JSON inválida.' });
+    return;
+  }
 
   const barcode = (body?.barcode || '').replace(/\D/g, '').trim();
   if (barcode.length < 6 || barcode.length > 18) {

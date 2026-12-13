@@ -54,14 +54,27 @@ export default async function handler(
     return;
   }
 
-  const body =
-    typeof req.body === 'string'
-      ? (JSON.parse(req.body) as { imageDataUrl?: string })
-      : (req.body as { imageDataUrl?: string } | undefined);
+  let body: { imageDataUrl?: string } | undefined;
+  try {
+    body =
+      typeof req.body === 'string'
+        ? (JSON.parse(req.body) as { imageDataUrl?: string })
+        : (req.body as { imageDataUrl?: string } | undefined);
+  } catch {
+    res.status(400).json({ error: 'Solicitud JSON inválida.' });
+    return;
+  }
 
   const imageDataUrl = body?.imageDataUrl;
   if (!imageDataUrl || typeof imageDataUrl !== 'string') {
     res.status(400).json({ error: 'Se requiere una imagen válida.' });
+    return;
+  }
+
+  if (imageDataUrl.length > 4_000_000) {
+    res.status(413).json({
+      error: 'La imagen es demasiado pesada. Intenta con una foto más liviana.',
+    });
     return;
   }
 
@@ -141,7 +154,8 @@ export default async function handler(
     });
 
     const rawText = (response.text ?? '{}').trim();
-    const result = JSON.parse(rawText) as {
+    const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const result = JSON.parse(cleanedJson || '{}') as {
       nombre?: string;
       categoria?: string;
       cantidad?: number;

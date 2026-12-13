@@ -3,10 +3,10 @@ import {
   AlertTriangle,
   Camera,
   ChefHat,
+  ChevronDown,
   Download,
   Package,
   Plus,
-  PlusCircle,
   RefreshCw,
   ScanBarcode,
   Search,
@@ -30,7 +30,7 @@ import {
   Product,
   ProductCategory,
 } from './types/product';
-import { CATEGORY_STYLES } from './utils/categoryStyles';
+import { lookupLocalBarcode } from './utils/barcodeUtils';
 import {
   FrequentProductItem,
   readFrequentProducts,
@@ -42,6 +42,7 @@ import { compressImageFile, exportProductsCsv } from './utils/productUtils';
 const LOCAL_STORAGE_KEY = 'despensa_productos_v1';
 const LOCAL_CLEAN_RESET_KEY = 'despensa_clean_start_v2';
 const LOCAL_PHOTO_MAP_KEY = 'despensa_productos_fotos_v1';
+const LOCAL_BARCODE_MAP_KEY = 'despensa_productos_barcodes_v1';
 const HERO_BANNER_SRC = '/src/assets/images/pantry_hero_banner_1797100402568.jpg';
 
 type ActiveTab = 'inventario' | 'alertas' | 'compras' | 'recetas';
@@ -135,6 +136,40 @@ function saveLocalPhotoForId(id: number, fotoUrl: string | null | undefined): vo
   }
 }
 
+function readLocalBarcodeMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_BARCODE_MAP_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalBarcodeForId(id: number, barcode: string | null | undefined): void {
+  try {
+    const map = readLocalBarcodeMap();
+    const clean = typeof barcode === 'string' ? barcode.replace(/\D/g, '').trim() : '';
+    if (clean.length >= 6) {
+      map[String(id)] = clean;
+    } else {
+      delete map[String(id)];
+    }
+    window.localStorage.setItem(LOCAL_BARCODE_MAP_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function normalizeLookupName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/(\d)\s+(g|gr|kg|ml|l|lt|oz|pzas?)\b/gi, '$1$2')
+    .replace(/\s+/g, ' ');
+}
+
 export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
@@ -146,6 +181,12 @@ export default function App() {
   const [scannedPhotoUrl, setScannedPhotoUrl] = useState<string | null>(null);
   const [scannedBarcode, setScannedBarcode] = useState<string | null>(null);
   const [isQuickBarcodeOpen, setIsQuickBarcodeOpen] = useState(false);
+  const [highlightedProductId, setHighlightedProductId] = useState<number | null>(null);
+  const [barcodeMatchNotice, setBarcodeMatchNotice] = useState<{
+    id: number;
+    nombre: string;
+    barcode: string;
+  } | null>(null);
   const [frequentProducts, setFrequentProducts] = useState<FrequentProductItem[]>(
     () => readFrequentProducts()
   );
@@ -160,7 +201,7 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 1024, 0.85);
+      const compressed = await compressImageFile(file, 880, 0.82);
       setScannedBarcode(null);
       setScannedPhotoUrl(compressed);
       setIsAddSheetOpen(true);
@@ -190,12 +231,14 @@ export default function App() {
       setErrorMsg('No se pudieron cargar los productos: ' + error.message);
     } else {
       const localPhotos = readLocalPhotoMap();
+      const localBarcodes = readLocalBarcodeMap();
       const merged = (Array.isArray(data) ? data : [])
         .map(sanitizeProduct)
         .filter((item): item is Product => item !== null)
         .map((item) => ({
           ...item,
           foto_url: item.foto_url ?? localPhotos[String(item.id)] ?? null,
+          codigo_barras: item.codigo_barras ?? localBarcodes[String(item.id)] ?? null,
         }));
       setProducts(merged);
     }
@@ -267,7 +310,14 @@ export default function App() {
     }
 
     if (data && data.length > 0) {
-      setProducts((prev) => [data[0] as Product, ...prev]);
+      const saved = data[0] as Product;
+      if (newProduct.codigo_barras) {
+        saveLocalBarcodeForId(saved.id, newProduct.codigo_barras);
+      }
+      setProducts((prev) => [
+        { ...saved, codigo_barras: newProduct.codigo_barras ?? saved.codigo_barras ?? null },
+        ...prev,
+      ]);
     }
     setFrequentProducts(
       recordFrequentProduct({
@@ -390,6 +440,10 @@ export default function App() {
       return false;
     }
 
+    if (codigoBarras) {
+      saveLocalBarcodeForId(id, codigoBarras);
+    }
+
     setProducts((prev) =>
       prev.map((p) =>
         p.id === id
@@ -432,6 +486,7 @@ export default function App() {
   ): Promise<boolean> => {
     setErrorMsg('');
     const updatedAt = new Date().toISOString();
+    const { codigo_barras: updatedBarcode, ...dbUpdates } = updates;
 
     if (!isSupabaseConfigured || !supabase) {
       setProducts((prev) => {
@@ -446,24 +501,28 @@ export default function App() {
 
     let { error } = await supabase
       .from('productos')
-      .update({ ...updates, actualizado_en: updatedAt })
+      .update({ ...dbUpdates, actualizado_en: updatedAt })
       .eq('id', id);
 
-    if (error && updates.foto_url !== undefined) {
-      const { foto_url: _omitted, ...withoutPhoto } = updates;
+    if (error && dbUpdates.foto_url !== undefined) {
+      const { foto_url: _omitted, ...withoutPhoto } = dbUpdates;
       const retry = await supabase
         .from('productos')
         .update({ ...withoutPhoto, actualizado_en: updatedAt })
         .eq('id', id);
       error = retry.error;
       if (!error) {
-        saveLocalPhotoForId(id, updates.foto_url);
+        saveLocalPhotoForId(id, dbUpdates.foto_url);
       }
     }
 
     if (error) {
       setErrorMsg('Error al actualizar producto: ' + error.message);
       return false;
+    }
+
+    if (updatedBarcode !== undefined) {
+      saveLocalBarcodeForId(id, updatedBarcode);
     }
 
     setProducts((prev) =>
@@ -494,6 +553,7 @@ export default function App() {
     }
 
     saveLocalPhotoForId(id, null);
+    saveLocalBarcodeForId(id, null);
     setProducts((prev) => prev.filter((p) => p.id !== id));
   };
 
@@ -505,6 +565,7 @@ export default function App() {
       writeLocalProducts([]);
       try {
         window.localStorage.removeItem(LOCAL_PHOTO_MAP_KEY);
+        window.localStorage.removeItem(LOCAL_BARCODE_MAP_KEY);
       } catch {
         // Ignore storage errors
       }
@@ -526,6 +587,7 @@ export default function App() {
 
     try {
       window.localStorage.removeItem(LOCAL_PHOTO_MAP_KEY);
+      window.localStorage.removeItem(LOCAL_BARCODE_MAP_KEY);
     } catch {
       // Ignore storage errors
     }
@@ -626,7 +688,7 @@ export default function App() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton />
 
             <button
@@ -634,9 +696,19 @@ export default function App() {
               onClick={() => exportProductsCsv(filteredProducts)}
               disabled={products.length === 0}
               aria-label="Exportar inventario a CSV"
-              className="lg:hidden flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+              className="lg:hidden flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 disabled:opacity-40"
             >
               <Download className="h-5 w-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsQuickBarcodeOpen(true)}
+              aria-label="Lector de códigos de barras"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+            >
+              <ScanBarcode className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+              <span>Lector</span>
             </button>
 
             <button
@@ -646,10 +718,11 @@ export default function App() {
                 setScannedBarcode(null);
                 setIsAddSheetOpen(true);
               }}
-              className="hidden lg:inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-emerald-700 text-sm font-semibold text-white hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 lg:px-4 h-10 rounded-xl bg-emerald-700 text-xs lg:text-sm font-semibold text-white hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>Agregar producto</span>
+              <span className="lg:hidden">Agregar</span>
+              <span className="hidden lg:inline">Agregar producto</span>
             </button>
           </div>
         </div>
@@ -798,20 +871,46 @@ export default function App() {
 
         {activeTab === 'inventario' && (
           <section className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2 flex-1 sm:max-w-md">
-                <div className="relative flex-1">
-                  <Search
-                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="relative flex-1 sm:max-w-md">
+                <Search
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  placeholder="Buscar en tu despensa..."
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    if (barcodeMatchNotice) setBarcodeMatchNotice(null);
+                    if (highlightedProductId !== null) setHighlightedProductId(null);
+                  }}
+                  aria-label="Buscar producto"
+                  className="w-full h-11 rounded-2xl border border-slate-200 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 shadow-2xs focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="relative flex-1 sm:flex-initial">
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) =>
+                      setCategoryFilter(e.target.value as 'Todas' | ProductCategory)
+                    }
+                    aria-label="Filtrar por categoría"
+                    className="w-full sm:w-48 appearance-none h-11 rounded-2xl border border-slate-200 bg-white pl-3.5 pr-9 text-xs font-semibold text-slate-700 shadow-2xs focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 cursor-pointer"
+                  >
+                    <option value="Todas">Todas las categorías</option>
+                    {PRODUCT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
                     aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    placeholder="Buscar en tu despensa..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    aria-label="Buscar producto"
-                    className="w-full h-11 rounded-2xl border border-slate-200 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 shadow-2xs focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
                   />
                 </div>
 
@@ -823,58 +922,6 @@ export default function App() {
                   <Camera className="h-4 w-4" aria-hidden="true" />
                   <span>Foto</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setIsQuickBarcodeOpen(true)}
-                  aria-label="Escanear código de barras"
-                  className="inline-flex items-center gap-1.5 px-3.5 h-11 rounded-2xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 active:scale-95 transition-all whitespace-nowrap shrink-0"
-                >
-                  <ScanBarcode className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                  <span>Código</span>
-                </button>
-              </div>
-
-              <div
-                className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
-                role="tablist"
-                aria-label="Filtrar por categoría"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={categoryFilter === 'Todas'}
-                  onClick={() => setCategoryFilter('Todas')}
-                  className={`px-3.5 min-h-[40px] rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                    categoryFilter === 'Todas'
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Todas
-                </button>
-                {PRODUCT_CATEGORIES.map((cat) => {
-                  const style = CATEGORY_STYLES[cat];
-                  const Icon = style.icon;
-                  const active = categoryFilter === cat;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setCategoryFilter(cat)}
-                      className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-emerald-700 text-white shadow-xs'
-                          : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>{cat}</span>
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
@@ -915,6 +962,29 @@ export default function App() {
               </div>
             )}
 
+            {barcodeMatchNotice && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ScanBarcode className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                  <span className="truncate font-medium">
+                    Producto encontrado ({barcodeMatchNotice.barcode}):{' '}
+                    <strong className="font-semibold">{barcodeMatchNotice.nombre}</strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setBarcodeMatchNotice(null);
+                    setHighlightedProductId(null);
+                  }}
+                  className="font-semibold text-emerald-800 underline underline-offset-2 whitespace-nowrap shrink-0"
+                >
+                  Ver todos
+                </button>
+              </div>
+            )}
+
             {loading ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {[1, 2, 3, 4].map((card) => (
@@ -939,6 +1009,7 @@ export default function App() {
                   <ProductCard
                     key={product.id}
                     product={product}
+                    highlighted={highlightedProductId === product.id}
                     onUpdateQty={updateQuantity}
                     onUpdateProduct={updateProduct}
                     onDelete={deleteProduct}
@@ -1017,7 +1088,7 @@ export default function App() {
 
       <nav
         aria-label="Navegación inferior"
-        className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/92 backdrop-blur-md border-t border-slate-200 pb-safe"
+        className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
       >
         <div className="grid grid-cols-5 items-center h-16 max-w-lg mx-auto">
           <button
@@ -1053,6 +1124,17 @@ export default function App() {
             </span>
           </button>
 
+          <div className="flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => setIsQuickBarcodeOpen(true)}
+              aria-label="Lector de códigos de barras"
+              className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-700 text-white shadow-sm hover:bg-emerald-800 active:scale-95 transition-all"
+            >
+              <ScanBarcode className="h-6 w-6" aria-hidden="true" />
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setActiveTab('recetas')}
@@ -1083,17 +1165,6 @@ export default function App() {
             </div>
             <span className="text-[11px] font-semibold tracking-tight mt-1">
               Súper
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsAddSheetOpen(true)}
-            className="flex flex-col items-center justify-center min-h-[44px] text-emerald-700 active:scale-95 transition-transform"
-          >
-            <PlusCircle className="h-[24px] w-[24px]" aria-hidden="true" />
-            <span className="text-[11px] font-semibold tracking-tight mt-1">
-              Agregar
             </span>
           </button>
         </div>
@@ -1128,11 +1199,50 @@ export default function App() {
 
       <BarcodeScannerModal
         isOpen={isQuickBarcodeOpen}
+        barcodeOnly
+        title="Buscar producto por código"
         onClose={() => setIsQuickBarcodeOpen(false)}
-        onBarcodeDetected={(code, fallbackImage) => {
+        onBarcodeDetected={(code) => {
           setIsQuickBarcodeOpen(false);
-          setScannedPhotoUrl(fallbackImage ?? null);
-          setScannedBarcode(code || null);
+          const clean = code.replace(/\D/g, '').trim();
+          if (!clean) return;
+
+          let found = products.find(
+            (item) =>
+              typeof item.codigo_barras === 'string' &&
+              item.codigo_barras.replace(/\D/g, '').trim() === clean
+          );
+
+          if (!found) {
+            const localCatalogMatch = lookupLocalBarcode(clean);
+            if (localCatalogMatch) {
+              const targetName = normalizeLookupName(localCatalogMatch.nombre);
+              found = products.find(
+                (item) => normalizeLookupName(item.nombre) === targetName
+              );
+            }
+          }
+
+          if (found) {
+            setActiveTab('inventario');
+            setCategoryFilter('Todas');
+            setSearch(found.nombre);
+            setHighlightedProductId(found.id);
+            setBarcodeMatchNotice({
+              id: found.id,
+              nombre: found.nombre,
+              barcode: clean,
+            });
+            window.setTimeout(() => {
+              document
+                .getElementById(`product-card-${found!.id}`)
+                ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 80);
+            return;
+          }
+
+          setScannedPhotoUrl(null);
+          setScannedBarcode(clean);
           setIsAddSheetOpen(true);
         }}
       />

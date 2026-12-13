@@ -10,12 +10,16 @@ interface BarcodeScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onBarcodeDetected: (barcode: string, fallbackImageDataUrl?: string) => void;
+  barcodeOnly?: boolean;
+  title?: string;
 }
 
 export default function BarcodeScannerModal({
   isOpen,
   onClose,
   onBarcodeDetected,
+  barcodeOnly = false,
+  title = 'Escanear código de barras',
 }: BarcodeScannerModalProps) {
   const [manualCode, setManualCode] = useState('');
   const [cameraError, setCameraError] = useState('');
@@ -28,6 +32,13 @@ export default function BarcodeScannerModal({
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const detectedOnceRef = useRef(false);
+  const onBarcodeDetectedRef = useRef(onBarcodeDetected);
+  const onCloseRef = useRef(onClose);
+  const barcodeOnlyRef = useRef(barcodeOnly);
+
+  onBarcodeDetectedRef.current = onBarcodeDetected;
+  onCloseRef.current = onClose;
+  barcodeOnlyRef.current = barcodeOnly;
 
   const nativeSupported = isNativeBarcodeDetectorSupported();
 
@@ -53,7 +64,7 @@ export default function BarcodeScannerModal({
     }
 
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', handleKey);
 
@@ -130,7 +141,10 @@ export default function BarcodeScannerModal({
                   // Ignore frame capture errors
                 }
                 stopCamera();
-                onBarcodeDetected(clean, frameDataUrl);
+                onBarcodeDetectedRef.current(
+                  clean,
+                  barcodeOnlyRef.current ? undefined : frameDataUrl
+                );
                 return;
               }
             } catch {
@@ -161,7 +175,7 @@ export default function BarcodeScannerModal({
       window.removeEventListener('keydown', handleKey);
       stopCamera();
     };
-  }, [isOpen, nativeSupported, onBarcodeDetected, onClose]);
+  }, [isOpen, nativeSupported]);
 
   if (!isOpen) return null;
 
@@ -189,10 +203,20 @@ export default function BarcodeScannerModal({
         )?.rawValue;
         if (code) {
           stopCamera();
-          onBarcodeDetected(code.replace(/\D/g, '') || code.trim(), compressed);
+          onBarcodeDetected(
+            code.replace(/\D/g, '') || code.trim(),
+            barcodeOnly ? undefined : compressed
+          );
           setProcessingPhoto(false);
           return;
         }
+      }
+
+      if (barcodeOnly) {
+        setCameraError(
+          'No se pudieron leer los dígitos del código de barras. Enfoca más cerca o escríbelo abajo.'
+        );
+        return;
       }
 
       stopCamera();
@@ -239,7 +263,7 @@ export default function BarcodeScannerModal({
               id="barcode-scanner-title"
               className="font-display text-base font-bold text-slate-900"
             >
-              Escanear código de barras
+              {title}
             </h2>
           </div>
           <button

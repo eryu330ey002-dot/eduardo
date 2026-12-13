@@ -124,7 +124,12 @@ export async function recognizeProductFromDataUrl(
     });
 
     const rawText = (response.text ?? '{}').trim();
-    const result = JSON.parse(rawText) as {
+    const cleanedJson = rawText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/```$/i, '')
+      .trim();
+    const result = JSON.parse(cleanedJson || '{}') as {
       nombre?: string;
       categoria?: string;
       cantidad?: number;

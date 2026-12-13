@@ -246,9 +246,17 @@ export default function RecipesPanel({
         }),
       });
 
-      const payload = (await response.json()) as Partial<GenerateRecipesResponse> & {
-        error?: string;
-      };
+      const rawBody = await response.text();
+      let payload: Partial<GenerateRecipesResponse> & { error?: string } = {};
+      try {
+        payload = rawBody
+          ? (JSON.parse(rawBody) as Partial<GenerateRecipesResponse> & { error?: string })
+          : {};
+      } catch {
+        throw new Error(
+          'El servidor tardó en responder. Intenta de nuevo en unos segundos.'
+        );
+      }
 
       if (!response.ok) {
         throw new Error(

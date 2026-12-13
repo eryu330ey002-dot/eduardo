@@ -7,6 +7,7 @@ import {
   Minus,
   Pencil,
   Plus,
+  ScanBarcode,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,7 +18,9 @@ import {
   Product,
   ProductCategory,
 } from '../types/product';
+import { saveLocalBarcode } from '../utils/barcodeUtils';
 import { compressImageFile } from '../utils/productUtils';
+import BarcodeScannerModal from './BarcodeScannerModal';
 import ProductThumbnail from './ProductThumbnail';
 
 interface ProductCardProps {
@@ -26,6 +29,7 @@ interface ProductCardProps {
   onUpdateProduct?: (id: number, updates: NewProductInput) => Promise<boolean> | boolean;
   onDelete: (id: number) => void;
   onPreviewPhoto?: (product: Product) => void;
+  highlighted?: boolean;
 }
 
 export default function ProductCard({
@@ -34,6 +38,7 @@ export default function ProductCard({
   onUpdateProduct,
   onDelete,
   onPreviewPhoto,
+  highlighted = false,
 }: ProductCardProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -41,6 +46,8 @@ export default function ProductCard({
   const [categoria, setCategoria] = useState<ProductCategory>(product.categoria);
   const [minimo, setMinimo] = useState(String(product.minimo));
   const [fotoUrl, setFotoUrl] = useState<string | null>(product.foto_url ?? null);
+  const [codigoBarras, setCodigoBarras] = useState(product.codigo_barras ?? '');
+  const [isBarcodeScannerOpen, setIsBarcodeScannerOpen] = useState(false);
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState('');
 
@@ -57,7 +64,7 @@ export default function ProductCard({
     setPhotoError('');
     setProcessingPhoto(true);
     try {
-      const compressed = await compressImageFile(file);
+      const compressed = await compressImageFile(file, 880, 0.82);
       setFotoUrl(compressed);
     } catch (err) {
       setPhotoError(
@@ -70,14 +77,26 @@ export default function ProductCard({
 
   const handleSaveEdit = async () => {
     if (!nombre.trim() || !onUpdateProduct || processingPhoto) return;
+    const cleanName = nombre.trim();
+    const cleanMin = Math.max(0, Number(minimo) || 0);
+    const cleanBarcode = codigoBarras.replace(/\D/g, '').trim();
+
     const ok = await onUpdateProduct(product.id, {
-      nombre: nombre.trim(),
+      nombre: cleanName,
       categoria,
       cantidad: product.cantidad,
-      minimo: Math.max(0, Number(minimo) || 0),
+      minimo: cleanMin,
       foto_url: fotoUrl,
+      codigo_barras: cleanBarcode || null,
     });
     if (ok !== false) {
+      if (cleanBarcode) {
+        saveLocalBarcode(cleanBarcode, {
+          nombre: cleanName,
+          categoria,
+          minimo: cleanMin,
+        });
+      }
       setEditing(false);
     }
   };
@@ -87,6 +106,8 @@ export default function ProductCard({
     setCategoria(product.categoria);
     setMinimo(String(product.minimo));
     setFotoUrl(product.foto_url ?? null);
+    setCodigoBarras(product.codigo_barras ?? '');
+    setIsBarcodeScannerOpen(false);
     setPhotoError('');
     setConfirmDelete(false);
     setEditing(true);
@@ -94,7 +115,11 @@ export default function ProductCard({
 
   if (editing) {
     return (
-      <div className="bg-white rounded-2xl border border-emerald-200 p-4 shadow-xs space-y-3">
+      <>
+        <div
+          id={`product-card-${product.id}`}
+          className="bg-white rounded-2xl border border-emerald-200 p-4 shadow-xs space-y-3"
+        >
         <input
           ref={cameraRef}
           type="file"
@@ -137,6 +162,15 @@ export default function ProductCard({
               <ImagePlus className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
               <span>Galería</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setIsBarcodeScannerOpen(true)}
+              disabled={processingPhoto}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <ScanBarcode className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+              <span>Código</span>
+            </button>
             {fotoUrl && (
               <button
                 type="button"
@@ -148,6 +182,18 @@ export default function ProductCard({
             )}
           </div>
         </div>
+        {codigoBarras && (
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-1.5 text-xs text-slate-600">
+            <span className="font-mono tabular-nums">Código: {codigoBarras}</span>
+            <button
+              type="button"
+              onClick={() => setCodigoBarras('')}
+              className="text-xs font-medium text-slate-500 hover:text-red-700"
+            >
+              Desvincular
+            </button>
+          </div>
+        )}
         {photoError && (
           <p className="text-xs font-medium text-red-700">{photoError}</p>
         )}
@@ -206,11 +252,31 @@ export default function ProductCard({
           </button>
         </div>
       </div>
+
+      <BarcodeScannerModal
+        isOpen={isBarcodeScannerOpen}
+        barcodeOnly
+        title="Vincular código de barras"
+        onClose={() => setIsBarcodeScannerOpen(false)}
+        onBarcodeDetected={(code) => {
+          setIsBarcodeScannerOpen(false);
+          const clean = code.replace(/\D/g, '').trim();
+          if (clean) setCodigoBarras(clean);
+        }}
+      />
+      </>
     );
   }
 
   return (
-    <article className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs flex flex-col justify-between gap-3.5 transition-shadow hover:shadow-sm">
+    <article
+      id={`product-card-${product.id}`}
+      className={`bg-white rounded-2xl border p-4 shadow-xs flex flex-col justify-between gap-3.5 transition-all hover:shadow-sm ${
+        highlighted
+          ? 'border-emerald-600 ring-2 ring-emerald-500/35'
+          : 'border-slate-200/90'
+      }`}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
           <ProductThumbnail

@@ -23,7 +23,7 @@ async function startServer() {
   app.use(express.json({ limit: '6mb' }));
 
   app.post('/api/recognize-product', async (req, res) => {
-    const { imageDataUrl } = req.body as { imageDataUrl?: string };
+    const { imageDataUrl } = (req.body || {}) as { imageDataUrl?: string };
     try {
       const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
       const result = await recognizeProductFromDataUrl(
@@ -86,13 +86,17 @@ async function startServer() {
   });
 
   app.post('/api/lookup-barcode', async (req, res) => {
-    const { barcode } = req.body as { barcode?: string };
+    const { barcode } = (req.body || {}) as { barcode?: string };
     if (!barcode || typeof barcode !== 'string') {
       res.status(400).json({ error: 'Código de barras inválido.' });
       return;
     }
-    const result = await lookupBarcodeOnline(barcode);
-    res.json(result);
+    try {
+      const result = await lookupBarcodeOnline(barcode);
+      res.json(result);
+    } catch {
+      res.status(200).json({ found: false, barcode });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

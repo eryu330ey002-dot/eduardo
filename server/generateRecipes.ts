@@ -188,7 +188,12 @@ export async function generateRecipesFromInventory(
     });
 
     const rawText = (response.text ?? '{}').trim();
-    const parsed = JSON.parse(rawText) as {
+    const cleanedJson = rawText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/```$/i, '')
+      .trim();
+    const parsed = JSON.parse(cleanedJson || '{}') as {
       recetas?: Array<Partial<GeneratedRecipeResult>>;
     };
 
