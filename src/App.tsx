@@ -223,6 +223,7 @@ export default function App() {
       const created: Product = {
         id: Date.now(),
         ...dbPayload,
+        codigo_barras: newProduct.codigo_barras ?? null,
         actualizado_en: new Date().toISOString(),
       };
       setProducts((prev) => {
@@ -314,6 +315,95 @@ export default function App() {
       setErrorMsg('Error al actualizar cantidad: ' + error.message);
       fetchProducts();
     }
+  };
+
+  const addStockToExistingProduct = async (
+    id: number,
+    amountToAdd: number,
+    fotoUrl?: string | null,
+    codigoBarras?: string | null
+  ): Promise<boolean> => {
+    setErrorMsg('');
+    const current = products.find((p) => p.id === id);
+    if (!current) return false;
+
+    const addAmount = Math.max(1, Math.round(Number(amountToAdd) || 0));
+    const newQty = Math.max(0, current.cantidad + addAmount);
+    const updatedAt = new Date().toISOString();
+    const nextFoto = current.foto_url || fotoUrl || null;
+    const nextBarcode = current.codigo_barras || codigoBarras || null;
+
+    setFrequentProducts(
+      recordFrequentProduct({
+        nombre: current.nombre,
+        categoria: current.categoria,
+        minimo: current.minimo,
+      })
+    );
+
+    if (!isSupabaseConfigured || !supabase) {
+      setProducts((prev) => {
+        const next = prev.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                cantidad: newQty,
+                foto_url: nextFoto,
+                codigo_barras: nextBarcode,
+                actualizado_en: updatedAt,
+              }
+            : p
+        );
+        writeLocalProducts(next);
+        return next;
+      });
+      return true;
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      cantidad: newQty,
+      actualizado_en: updatedAt,
+    };
+    const shouldAttachPhoto = !current.foto_url && Boolean(fotoUrl);
+    if (shouldAttachPhoto) {
+      updatePayload.foto_url = fotoUrl;
+    }
+
+    let { error } = await supabase
+      .from('productos')
+      .update(updatePayload)
+      .eq('id', id);
+
+    if (error && shouldAttachPhoto) {
+      const retry = await supabase
+        .from('productos')
+        .update({ cantidad: newQty, actualizado_en: updatedAt })
+        .eq('id', id);
+      error = retry.error;
+      if (!error && fotoUrl) {
+        saveLocalPhotoForId(id, fotoUrl);
+      }
+    }
+
+    if (error) {
+      setErrorMsg('Error al sumar al inventario: ' + error.message);
+      return false;
+    }
+
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              cantidad: newQty,
+              foto_url: nextFoto,
+              codigo_barras: nextBarcode,
+              actualizado_en: updatedAt,
+            }
+          : p
+      )
+    );
+    return true;
   };
 
   const handleDeductIngredients = async (
@@ -1026,6 +1116,8 @@ export default function App() {
           setScannedBarcode(null);
         }}
         onAdd={addProduct}
+        onAddExistingStock={addStockToExistingProduct}
+        existingProducts={products}
         initialPhotoUrl={scannedPhotoUrl}
         initialBarcode={scannedBarcode}
         frequentProducts={frequentProducts}

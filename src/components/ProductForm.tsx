@@ -1,20 +1,24 @@
 import {
+  AlertCircle,
   Camera,
   Check,
   CheckCircle2,
   History,
   ImagePlus,
   Loader2,
+  Minus,
+  Plus,
   PlusCircle,
   ScanBarcode,
   ScanLine,
   Trash2,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   NewProductInput,
   PRODUCT_CATEGORIES,
+  Product,
   ProductCategory,
 } from '../types/product';
 import { lookupLocalBarcode, saveLocalBarcode } from '../utils/barcodeUtils';
@@ -22,11 +26,19 @@ import { CATEGORY_STYLES } from '../utils/categoryStyles';
 import { FrequentProductItem } from '../utils/frequentProducts';
 import { compressImageFile } from '../utils/productUtils';
 import BarcodeScannerModal from './BarcodeScannerModal';
+import ProductThumbnail from './ProductThumbnail';
 
 interface ProductFormProps {
   isOpen: boolean;
   onClose: () => void;
   onAdd: (product: NewProductInput) => Promise<boolean> | boolean;
+  onAddExistingStock?: (
+    id: number,
+    amountToAdd: number,
+    fotoUrl?: string | null,
+    codigoBarras?: string | null
+  ) => Promise<boolean> | boolean;
+  existingProducts?: Product[];
   initialPhotoUrl?: string | null;
   initialBarcode?: string | null;
   frequentProducts?: FrequentProductItem[];
@@ -50,10 +62,22 @@ interface BarcodeLookupPayload {
   categoria?: ProductCategory;
 }
 
+function normalizeProductName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/(\d)\s+(g|gr|kg|ml|l|lt|oz|pzas?)\b/gi, '$1$2')
+    .replace(/\s+/g, ' ');
+}
+
 export default function ProductForm({
   isOpen,
   onClose,
   onAdd,
+  onAddExistingStock,
+  existingProducts = [],
   initialPhotoUrl = null,
   initialBarcode = null,
   frequentProducts = [],
@@ -71,11 +95,52 @@ export default function ProductForm({
   const [recognizing, setRecognizing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [isBarcodeScannerOpen, setIsBarcodeScannerOpen] = useState(false);
+  const [addExistingQty, setAddExistingQty] = useState('1');
+  const [forceCreateNew, setForceCreateNew] = useState(false);
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const lastAutoScannedRef = useRef<string | null>(null);
   const lastAutoBarcodeRef = useRef<string | null>(null);
+
+  const matchedExistingProduct = useMemo(() => {
+    if (existingProducts.length === 0) return null;
+
+    const cleanName = normalizeProductName(nombre);
+    if (cleanName.length > 0) {
+      const byName = existingProducts.find(
+        (item) => normalizeProductName(item.nombre) === cleanName
+      );
+      if (byName) return byName;
+    }
+
+    const cleanBarcode = codigoBarras.replace(/\D/g, '').trim();
+    if (cleanBarcode.length >= 6) {
+      const byCode = existingProducts.find(
+        (item) =>
+          typeof item.codigo_barras === 'string' &&
+          item.codigo_barras.replace(/\D/g, '').trim() === cleanBarcode
+      );
+      if (byCode) return byCode;
+
+      const localEntry = lookupLocalBarcode(cleanBarcode);
+      if (localEntry) {
+        const mappedName = normalizeProductName(localEntry.nombre);
+        const byMappedName = existingProducts.find(
+          (item) => normalizeProductName(item.nombre) === mappedName
+        );
+        if (byMappedName) return byMappedName;
+      }
+    }
+
+    return null;
+  }, [existingProducts, nombre, codigoBarras]);
+
+  const isAddingToExisting = Boolean(
+    matchedExistingProduct && !forceCreateNew && onAddExistingStock
+  );
+
+  const numericAddQty = Math.max(1, Math.round(Number(addExistingQty) || 0) || 1);
 
   const runRecognition = useCallback(async (dataUrl: string) => {
     setRecognizing(true);
@@ -96,12 +161,16 @@ export default function ProductForm({
         );
       }
 
+      setForceCreateNew(false);
       if (data.nombre) setNombre(data.nombre);
       if (data.categoria && PRODUCT_CATEGORIES.includes(data.categoria)) {
         setCategoria(data.categoria);
       }
       if (typeof data.cantidad === 'number' && data.cantidad >= 1) {
         setCantidad(String(data.cantidad));
+        setAddExistingQty(String(data.cantidad));
+      } else {
+        setAddExistingQty('1');
       }
       if (typeof data.minimo === 'number' && data.minimo >= 1) {
         setMinimo(String(data.minimo));
@@ -140,6 +209,24 @@ export default function ProductForm({
       if (!clean) return;
 
       setCodigoBarras(clean);
+      setForceCreateNew(false);
+      setAddExistingQty('1');
+
+      const existingByCode = existingProducts.find(
+        (item) =>
+          typeof item.codigo_barras === 'string' &&
+          item.codigo_barras.replace(/\D/g, '').trim() === clean
+      );
+      if (existingByCode) {
+        setNombre(existingByCode.nombre);
+        setCategoria(existingByCode.categoria);
+        setMinimo(String(existingByCode.minimo));
+        setScanNotice(
+          `Código ${clean} coincide con "${existingByCode.nombre}" de tu inventario.`
+        );
+        return;
+      }
+
       const localMatch = lookupLocalBarcode(clean);
       if (localMatch) {
         setNombre(localMatch.nombre);
@@ -190,7 +277,7 @@ export default function ProductForm({
         setRecognizing(false);
       }
     },
-    [runRecognition]
+    [existingProducts, runRecognition]
   );
 
   useEffect(() => {
@@ -205,6 +292,8 @@ export default function ProductForm({
       setFotoUrl(null);
       setPhotoError('');
       setScanNotice('');
+      setAddExistingQty('1');
+      setForceCreateNew(false);
       return;
     }
 
@@ -215,6 +304,8 @@ export default function ProductForm({
       setNombre('');
       setCantidad('1');
       setMinimo('1');
+      setAddExistingQty('1');
+      setForceCreateNew(false);
       void runBarcodeLookup(initialBarcode, initialPhotoUrl ?? undefined);
     } else if (initialPhotoUrl && lastAutoScannedRef.current !== initialPhotoUrl) {
       lastAutoScannedRef.current = initialPhotoUrl;
@@ -225,6 +316,8 @@ export default function ProductForm({
       setCodigoBarras('');
       setPhotoError('');
       setScanNotice('');
+      setAddExistingQty('1');
+      setForceCreateNew(false);
       void runRecognition(initialPhotoUrl);
     }
   }, [isOpen, initialPhotoUrl, initialBarcode, runRecognition, runBarcodeLookup]);
@@ -262,6 +355,8 @@ export default function ProductForm({
   };
 
   const applyFrequent = (item: FrequentProductItem) => {
+    setForceCreateNew(false);
+    setAddExistingQty('1');
     setNombre(item.nombre);
     setCategoria(item.categoria);
     setMinimo(String(Math.max(0, item.minimo)));
@@ -269,9 +364,48 @@ export default function ProductForm({
     setPhotoError('');
   };
 
+  const resetAndClose = () => {
+    setNombre('');
+    setCantidad('1');
+    setMinimo('1');
+    setCodigoBarras('');
+    setFotoUrl(null);
+    setPhotoError('');
+    setScanNotice('');
+    setAddExistingQty('1');
+    setForceCreateNew(false);
+    onClose();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nombre.trim() || saving || processingPhoto || recognizing) return;
+    if (saving || processingPhoto || recognizing) return;
+
+    if (isAddingToExisting && matchedExistingProduct && onAddExistingStock) {
+      const qtyToAdd = Math.max(1, Math.round(Number(addExistingQty) || 0));
+      setSaving(true);
+      const ok = await onAddExistingStock(
+        matchedExistingProduct.id,
+        qtyToAdd,
+        fotoUrl,
+        codigoBarras.trim() || null
+      );
+      setSaving(false);
+
+      if (ok !== false) {
+        if (codigoBarras.trim()) {
+          saveLocalBarcode(codigoBarras, {
+            nombre: matchedExistingProduct.nombre,
+            categoria: matchedExistingProduct.categoria,
+            minimo: matchedExistingProduct.minimo,
+          });
+        }
+        resetAndClose();
+      }
+      return;
+    }
+
+    if (!nombre.trim()) return;
 
     const cleanName = nombre.trim();
     const numericQty = Math.max(0, Number(cantidad) || 0);
@@ -297,14 +431,7 @@ export default function ProductForm({
           minimo: numericMin,
         });
       }
-      setNombre('');
-      setCantidad('1');
-      setMinimo('1');
-      setCodigoBarras('');
-      setFotoUrl(null);
-      setPhotoError('');
-      setScanNotice('');
-      onClose();
+      resetAndClose();
     }
   };
 
@@ -329,7 +456,7 @@ export default function ProductForm({
               id="add-product-sheet-title"
               className="font-display text-lg font-bold text-slate-900"
             >
-              Agregar producto
+              {isAddingToExisting ? 'Sumar a producto existente' : 'Agregar producto'}
             </h2>
             <button
               type="button"
@@ -528,89 +655,214 @@ export default function ProductForm({
               )}
             </div>
 
-            <div>
-              <label
-                htmlFor="sheet-product-nombre"
-                className="block text-xs font-semibold text-slate-600 mb-1.5"
-              >
-                Nombre del producto
-              </label>
-              <input
-                id="sheet-product-nombre"
-                type="text"
-                placeholder="Ej: Fideos Espagueti 400g"
-                value={nombre}
-                onChange={(e) => setNombre(e.target.value)}
-                required
-                className="w-full h-12 rounded-xl border border-slate-300 bg-white px-4 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
-              />
-            </div>
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="sheet-product-nombre"
+                  className="block text-xs font-semibold text-slate-600 mb-1.5"
+                >
+                  Nombre o descripción del producto
+                </label>
+                <input
+                  id="sheet-product-nombre"
+                  type="text"
+                  placeholder="Ej: Fideos Espagueti 400g"
+                  value={nombre}
+                  onChange={(e) => {
+                    setNombre(e.target.value);
+                    setForceCreateNew(false);
+                  }}
+                  required={!isAddingToExisting}
+                  className="w-full h-12 rounded-xl border border-slate-300 bg-white px-4 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                />
+              </div>
 
-            <div>
-              <span className="block text-xs font-semibold text-slate-600 mb-2">
-                Categoría
-              </span>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {PRODUCT_CATEGORIES.map((cat) => {
-                  const style = CATEGORY_STYLES[cat];
-                  const Icon = style.icon;
-                  const active = categoria === cat;
-                  return (
+              {isAddingToExisting && matchedExistingProduct && (
+                <div
+                  role="status"
+                  className="rounded-2xl border border-amber-300 bg-amber-50/85 p-4 space-y-3.5"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle
+                      className="h-5 w-5 text-amber-700 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold text-slate-900">
+                        Este producto ya existe en tu inventario
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-600">
+                        ¿Cuántas unidades deseas agregar al stock actual?
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 rounded-xl border border-amber-200/80 bg-white px-3 py-2.5">
+                    <ProductThumbnail
+                      fotoUrl={matchedExistingProduct.foto_url || fotoUrl}
+                      nombre={matchedExistingProduct.nombre}
+                      categoria={matchedExistingProduct.categoria}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-slate-900 truncate">
+                        {matchedExistingProduct.nombre}
+                      </p>
+                      <p className="text-xs text-slate-500 font-mono tabular-nums">
+                        {matchedExistingProduct.categoria} · Stock actual:{' '}
+                        <span className="font-bold text-slate-800">
+                          {matchedExistingProduct.cantidad}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="sheet-add-existing-qty"
+                        className="block text-xs font-semibold text-slate-700"
+                      >
+                        Cantidad a agregar
+                      </label>
+                      <p className="text-xs font-mono tabular-nums text-emerald-800 font-semibold">
+                        Nuevo total:{' '}
+                        {matchedExistingProduct.cantidad + numericAddQty}
+                      </p>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 bg-white border border-amber-200 p-1 rounded-xl">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAddExistingQty(String(Math.max(1, numericAddQty - 1)))
+                        }
+                        disabled={numericAddQty <= 1}
+                        aria-label="Restar unidad a agregar"
+                        className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-40 transition-colors"
+                      >
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <input
+                        id="sheet-add-existing-qty"
+                        type="number"
+                        min="1"
+                        inputMode="numeric"
+                        value={addExistingQty}
+                        onChange={(e) => setAddExistingQty(e.target.value)}
+                        aria-label="Cantidad a agregar"
+                        className="w-16 h-10 rounded-lg border border-slate-200 bg-white text-center font-mono text-base font-bold tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAddExistingQty(String(numericAddQty + 1))
+                        }
+                        aria-label="Sumar unidad a agregar"
+                        className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-0.5">
                     <button
-                      key={cat}
                       type="button"
-                      onClick={() => setCategoria(cat)}
-                      className={`flex items-center gap-2 px-3 min-h-[44px] rounded-xl border text-xs font-medium transition-colors ${
-                        active
-                          ? style.activeBtn
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
+                      onClick={() => setForceCreateNew(true)}
+                      className="text-xs font-medium text-slate-600 underline underline-offset-2 hover:text-slate-900"
                     >
-                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{cat}</span>
+                      Registrar como producto separado
                     </button>
-                  );
-                })}
-              </div>
+                  </div>
+                </div>
+              )}
+
+              {matchedExistingProduct && forceCreateNew && onAddExistingStock && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                  <span className="truncate">
+                    Ya existe “{matchedExistingProduct.nombre}” (stock:{' '}
+                    {matchedExistingProduct.cantidad}).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setForceCreateNew(false)}
+                    className="font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Sumar al existente
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="sheet-product-cantidad"
-                  className="block text-xs font-semibold text-slate-600 mb-1.5"
-                >
-                  Cantidad actual
-                </label>
-                <input
-                  id="sheet-product-cantidad"
-                  type="number"
-                  min="0"
-                  inputMode="numeric"
-                  value={cantidad}
-                  onChange={(e) => setCantidad(e.target.value)}
-                  className="w-full h-12 rounded-xl border border-slate-300 bg-white px-4 font-mono text-base sm:text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
-                />
-              </div>
+            {!isAddingToExisting && (
+              <>
+                <div>
+                  <span className="block text-xs font-semibold text-slate-600 mb-2">
+                    Categoría
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {PRODUCT_CATEGORIES.map((cat) => {
+                      const style = CATEGORY_STYLES[cat];
+                      const Icon = style.icon;
+                      const active = categoria === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setCategoria(cat)}
+                          className={`flex items-center gap-2 px-3 min-h-[44px] rounded-xl border text-xs font-medium transition-colors ${
+                            active
+                              ? style.activeBtn
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{cat}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <div>
-                <label
-                  htmlFor="sheet-product-minimo"
-                  className="block text-xs font-semibold text-slate-600 mb-1.5"
-                >
-                  Stock mínimo
-                </label>
-                <input
-                  id="sheet-product-minimo"
-                  type="number"
-                  min="0"
-                  inputMode="numeric"
-                  value={minimo}
-                  onChange={(e) => setMinimo(e.target.value)}
-                  className="w-full h-12 rounded-xl border border-slate-300 bg-white px-4 font-mono text-base sm:text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
-                />
-              </div>
-            </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="sheet-product-cantidad"
+                      className="block text-xs font-semibold text-slate-600 mb-1.5"
+                    >
+                      Cantidad actual
+                    </label>
+                    <input
+                      id="sheet-product-cantidad"
+                      type="number"
+                      min="0"
+                      inputMode="numeric"
+                      value={cantidad}
+                      onChange={(e) => setCantidad(e.target.value)}
+                      className="w-full h-12 rounded-xl border border-slate-300 bg-white px-4 font-mono text-base sm:text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="sheet-product-minimo"
+                      className="block text-xs font-semibold text-slate-600 mb-1.5"
+                    >
+                      Stock mínimo
+                    </label>
+                    <input
+                      id="sheet-product-minimo"
+                      type="number"
+                      min="0"
+                      inputMode="numeric"
+                      value={minimo}
+                      onChange={(e) => setMinimo(e.target.value)}
+                      className="w-full h-12 rounded-xl border border-slate-300 bg-white px-4 font-mono text-base sm:text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="pt-2 pb-safe">
               <button
@@ -624,6 +876,8 @@ export default function ProductForm({
                     ? 'Guardando...'
                     : recognizing
                     ? 'Identificando...'
+                    : isAddingToExisting
+                    ? `Agregar +${numericAddQty} al inventario`
                     : 'Guardar en inventario'}
                 </span>
               </button>
